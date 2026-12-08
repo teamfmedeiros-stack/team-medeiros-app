@@ -349,7 +349,8 @@ const server=http.createServer(async(req,res)=>{
     if(url.pathname.startsWith("/api/")) return await api(req,res,url);
     let file=url.pathname==="/"?"index.html":url.pathname.slice(1);
     if(!/^[a-zA-Z0-9._-]+$/.test(file)) file="index.html";
-    const full=path.join(__dirname,"public",file);
+    let full=path.join(__dirname,"public",file);
+    if(!fs.existsSync(full)&&fs.existsSync(path.join(__dirname,file))) full=path.join(__dirname,file);
     if(file==="logo.jpg"&&!fs.existsSync(full)&&fs.existsSync(full+".b64")){
       res.writeHead(200,{"Content-Type":"image/jpeg","Cache-Control":"public, max-age=86400"});
       return res.end(Buffer.from(fs.readFileSync(full+".b64","utf8"),"base64"));
@@ -359,7 +360,8 @@ const server=http.createServer(async(req,res)=>{
       return fs.createReadStream(full).pipe(res);
     }
     res.writeHead(200,{"Content-Type":MIME[".html"],"Cache-Control":"no-cache"});
-    return fs.createReadStream(path.join(__dirname,"public","index.html")).pipe(res);
+    const idx=fs.existsSync(path.join(__dirname,"public","index.html"))?path.join(__dirname,"public","index.html"):path.join(__dirname,"index.html");
+    return fs.createReadStream(idx).pipe(res);
   }catch(e){ if(e.status){ if(!res.headersSent) send(res,e.status,{error:e.message}); return; }
     console.error(e); if(!res.headersSent) send(res,500,{error:"Erro interno"}); }
 });
