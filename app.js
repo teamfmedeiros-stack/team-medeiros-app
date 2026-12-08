@@ -30,7 +30,7 @@ function shell(title,items,active,content){
   document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>ME.role==="coach"?coachView(b.dataset.nav):studentView(b.dataset.nav));
   $("#out").onclick=logout;
 }
-const COACH_NAV=[["dashboard","Métricas"],["students","Alunos"],["workouts","Treinos"],["diets","Dietas"],["checkins","Check-ins"],["ranking","Ranking"],["payments","Financeiro"],["due","Vencimentos"],["obligations","Obrigações"],["foods","Alimentos"],["exercises","Exercícios"],["settings","Ajustes"]];
+const COACH_NAV=[["dashboard","Métricas"],["students","Alunos"],["workouts","Treinos"],["diets","Dietas"],["checkins","Check-ins"],["ranking","Ranking"],["payments","Financeiro"],["due","Vencimentos"],["obligations","Obrigações"],["settings","Ajustes"]];
 async function coachView(section){
   shell(COACH_NAV.find(n=>n[0]===section)?.[1]||"Gestão",COACH_NAV,section);
   const c=$("#content");
@@ -49,8 +49,6 @@ async function coachView(section){
     else if(section==="ranking"){const d=await api("/api/ranking");c.innerHTML=`<div class="card">${rankingTable(d.ranking)}</div>`;}
     else if(section==="payments"||section==="due") await paymentsView(c,section==="due");
     else if(section==="obligations") await obligationsView(c);
-    else if(section==="foods") await bankView(c,"foods");
-    else if(section==="exercises") await bankView(c,"exercises");
     else if(section==="settings"){const d=await api("/api/settings");const s=d.settings;
       c.innerHTML=`<div class="card"><form id="sf"><h3>Ajustes da dieta</h3><textarea name="diet_adjustments" rows="4">${esc(s.diet_adjustments)}</textarea>
       <h3>Ajustes do check-in</h3><textarea name="checkin_adjustments" rows="4">${esc(s.checkin_adjustments)}</textarea>
@@ -135,7 +133,82 @@ function volumeChart(series){
   <p class="muted">${series.map(x=>`${x.date}: ${Math.round(x.volume)} kg`).join(" · ")}</p>`;
 }
 
+// Seletor próprio do banco (exercícios/alimentos): o <datalist> não abre direito
+// no Safari do iPhone, então usamos um dropdown customizado com delegação de
+// eventos — funciona também para linhas adicionadas depois (+ Exercício etc.).
+const normTxt=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim();
+let pickerInput=null,pickerKind=null,pickerItems=[],pickerActive=-1,pickerSuppress=null;
+function pickerEl(){
+  let el=document.getElementById("bankpicker");
+  if(!el){el=document.createElement("div");el.id="bankpicker";el.className="bankpicker";el.hidden=true;document.body.appendChild(el);}
+  return el;
+}
+function closePicker(){const el=document.getElementById("bankpicker");if(el)el.hidden=true;pickerInput=null;pickerKind=null;pickerItems=[];pickerActive=-1;}
+function positionPicker(){
+  if(!pickerInput)return;const el=pickerEl(),r=pickerInput.getBoundingClientRect();
+  const w=Math.min(Math.max(r.width,260),window.innerWidth-16);
+  el.style.width=w+"px";
+  el.style.left=Math.min(r.left+window.scrollX,window.scrollX+window.innerWidth-w-8)+"px";
+  el.style.top=(r.bottom+window.scrollY+2)+"px";
+}
+function renderPicker(){
+  const el=pickerEl();if(!pickerInput)return;
+  const src=pickerKind==="ex"?EXLIB:FOODS;
+  let q=normTxt(pickerInput.value);
+  if(src.some(i=>normTxt(i.name)===q))q=""; // campo já preenchido com item do banco: mostra tudo
+  const all=q?src.filter(i=>normTxt(i.name).includes(q)||normTxt(i.muscle_group||"").includes(q)):src;
+  pickerItems=all.slice(0,80);pickerActive=pickerItems.length?0:-1;
+  el.innerHTML=pickerItems.length
+    ?pickerItems.map((i,idx)=>`<button type="button" class="bankitem${idx===pickerActive?" active":""}" data-idx="${idx}"><span>${esc(i.name)}</span><small>${pickerKind==="ex"?esc(i.muscle_group||""):`${i.kcal} kcal/100g`}</small></button>`).join("")
+      +(all.length>pickerItems.length?`<div class="bankmore">Mostrando ${pickerItems.length} de ${all.length} — digite para filtrar</div>`:"")
+    :`<div class="bankmore">Nenhum item no banco com esse nome — pode digitar livremente.</div>`;
+  el.hidden=false;positionPicker();
+}
+function openPicker(input){
+  pickerInput=input;pickerKind=input.classList.contains("exname")?"ex":"food";renderPicker();
+}
+function selectPickerItem(item){
+  const input=pickerInput;if(!input||!item)return;
+  input.value=item.name;
+  if(pickerKind==="ex"){
+    const row=input.closest(".exrow");
+    if(row){const g=row.querySelector(".exgroup"),v=row.querySelector(".exvideo");
+      if(g)g.value=item.muscle_group||"";if(v)v.value=item.video_url||"";}
+  }
+  pickerSuppress=input;closePicker();
+  input.dispatchEvent(new Event("input",{bubbles:true}));
+  input.dispatchEvent(new Event("change",{bubbles:true}));
+  input.focus();
+}
+function installBankPicker(){
+  if(window.__bankPicker)return;window.__bankPicker=true;
+  const isBankField=t=>t&&t.classList&&(t.classList.contains("exname")||t.classList.contains("fname"));
+  document.addEventListener("focusin",e=>{if(isBankField(e.target)&&e.target!==pickerSuppress)openPicker(e.target);});
+  document.addEventListener("click",e=>{if(isBankField(e.target)&&e.target!==pickerInput)openPicker(e.target);});
+  document.addEventListener("input",e=>{if(e.target===pickerInput)renderPicker();});
+  document.addEventListener("focusout",e=>{if(e.target===pickerSuppress)pickerSuppress=null;});
+  document.addEventListener("pointerdown",e=>{
+    const btn=e.target.closest?e.target.closest(".bankitem"):null;
+    if(btn){e.preventDefault();selectPickerItem(pickerItems[Number(btn.dataset.idx)]);return;}
+    if(pickerInput&&e.target!==pickerInput&&!e.target.closest("#bankpicker"))closePicker();
+  });
+  document.addEventListener("keydown",e=>{
+    if(!pickerInput)return;
+    if(e.key==="Escape"){closePicker();return;}
+    if(e.key==="ArrowDown"||e.key==="ArrowUp"){
+      if(!pickerItems.length)return;e.preventDefault();
+      pickerActive=(pickerActive+(e.key==="ArrowDown"?1:-1)+pickerItems.length)%pickerItems.length;
+      pickerEl().querySelectorAll(".bankitem").forEach((b,i)=>b.classList.toggle("active",i===pickerActive));
+      const act=pickerEl().querySelector(".bankitem.active");if(act)act.scrollIntoView({block:"nearest"});
+    }
+    if(e.key==="Enter"&&pickerActive>=0&&pickerItems[pickerActive]){e.preventDefault();selectPickerItem(pickerItems[pickerActive]);}
+  });
+  window.addEventListener("resize",positionPicker);
+  window.addEventListener("scroll",positionPicker,true);
+}
+
 async function builderView(c,kind){
+  installBankPicker();
   await loadStudents();
   FOODS=(await api("/api/foods")).items; EXLIB=(await api("/api/exercise-library")).items;
   if(!STUDENTS.length){c.innerHTML="<div class='card'>Cadastre um aluno primeiro, na aba Alunos.</div>";return;}
@@ -146,11 +219,10 @@ async function builderView(c,kind){
     <div class="grid2"><div><label>Título</label><input name="title" value="Treino A" required></div>
     <div><label>Dia / divisão</label><input name="day_label" placeholder="Ex.: segunda — inferiores"></div></div>
     <label>Observações</label><textarea name="notes"></textarea><div id="exrows"></div>
-    <datalist id="exlist">${EXLIB.map(e=>`<option value="${esc(e.name)}">${esc(e.muscle_group)}</option>`).join("")}</datalist>
     <div class="row"><button type="button" class="ghost" id="addex">+ Exercício</button><button>Salvar e enviar ao aluno</button></div></form></div>
     <div id="existing"></div>`;
     const row=()=>{const d=document.createElement("div");d.className="card exrow";
-      d.innerHTML=`<label>Exercício (busque no banco)</label><input class="exname" list="exlist" required>
+      d.innerHTML=`<label>Exercício (toque para escolher no banco)</label><input class="exname" autocomplete="off" placeholder="Toque para ver os exercícios do banco" required>
       <div class="grid2"><div><label>Grupamento</label><input class="exgroup"></div><div><label>Vídeo (link YouTube)</label><input class="exvideo" placeholder="https://youtube.com/..."></div></div>
       ${[["warmup","Aquecimento"],["prep","Preparo"],["work","Trabalho"]].map(([k,l])=>`<div class="phase"><b>${l}</b><div class="grid">
       <div><label>Séries</label><input type="number" class="${k}_sets" value="${k==="work"?4:2}"></div>
@@ -172,12 +244,12 @@ async function builderView(c,kind){
     <div class="grid2"><div><label>Título</label><input name="title" value="Dieta" required></div>
     <div><label>Divisão / tipo de dia</label><input name="day_type" placeholder="Ex.: inferiores / superiores / descanso"></div></div>
     <div class="grid">${[["goal_kcal","Meta kcal"],["goal_protein","Proteína g"],["goal_carbs","Carboidrato g"],["goal_fat","Gordura g"]].map(([n,l])=>`<div><label>${l}</label><input name="${n}" type="number" step="0.1" value="0"></div>`).join("")}</div>
-    <div id="meals"></div><datalist id="foodlist">${FOODS.map(f=>`<option value="${esc(f.name)}">${f.kcal} kcal/100g</option>`).join("")}</datalist>
+    <div id="meals"></div>
     <label>Suplementação</label><textarea name="supplementation"></textarea><label>Cardio</label><textarea name="cardio"></textarea>
     <label>Protocolo</label><textarea name="protocol"></textarea><label>Peptídeos</label><textarea name="peptides"></textarea>
     <div class="row"><button type="button" class="ghost" id="addmeal">+ Refeição</button><button>Salvar versão e enviar ao aluno</button></div>
     <p class="muted">Macros atuais (1ª opção de cada refeição): <b id="macros">0 kcal</b></p></form></div>`;
-    const itemRow=()=>`<div class="row itemrow"><input class="fname" list="foodlist" placeholder="Alimento (busque na TACO)" style="flex:2">
+    const itemRow=()=>`<div class="row itemrow"><input class="fname" autocomplete="off" placeholder="Alimento — toque para ver o banco (TACO)" style="flex:2">
       <input class="fgrams" type="number" value="100" title="gramas/ml" style="flex:1"><input class="fhouse" placeholder="Medida caseira" style="flex:1"></div>`;
     const meal=()=>{const d=document.createElement("div");d.className="card meal";
       d.innerHTML=`<label>Refeição</label><input class="mname" value="Refeição"><div class="options">
