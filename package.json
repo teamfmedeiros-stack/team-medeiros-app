@@ -1,0 +1,1 @@
+{"description":"App externo da consultoria Team Medeiros (coach + área do aluno)","engines":{"node":">=22"},"name":"team-medeiros-externo","private":true,"scripts":{"start":"node server.js"},"version":"1.0.0"}
