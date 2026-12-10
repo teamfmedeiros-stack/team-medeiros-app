@@ -23,6 +23,11 @@ function planOptions(current){
   html+=PLANS.map(([n,v])=>`<option value="${n}" ${match&&match[0]===n?"selected":""}>${n} — ${money(v)}</option>`).join("");
   return html;
 }
+// Serviço: Treino + Dieta (has_diet=1) ou Só treino (0, sem aba Dieta).
+function serviceOptions(hasDiet){
+  const only=hasDiet===0||hasDiet==="0";
+  return `<option value="1" ${only?"":"selected"}>Treino + Dieta</option><option value="0" ${only?"selected":""}>Só treino</option>`;
+}
 // Ao trocar o plano, o valor volta ao padrão dele; depois o coach pode
 // ajustar o valor manualmente (ex.: desconto) sem travar. Trocar plano ou
 // data de início recalcula o vencimento (início + duração do plano); o
@@ -60,10 +65,7 @@ async function boot(){ const d=await api("/api/me"); ME=d.user;
 function loginView(hasCoach,area="coach",values={}){
   const isCoach=area!=="student";
   const title=!hasCoach&&isCoach?"Criar acesso do treinador":isCoach?"Área do treinador":"Área do aluno";
-  const subtitle=!hasCoach&&isCoach
-    ?"Primeiro acesso: crie o usuário do treinador. Depois cadastre os alunos com login e senha próprios."
-    :isCoach?"Acesse sua gestão: alunos, treinos, dietas, check-ins e financeiro."
-    :"Acesse seu treino, dieta e check-ins.";
+  const stateNote=!hasCoach&&isCoach?"Primeiro acesso do treinador.":"";
   const showForm=hasCoach||isCoach;
   app.innerHTML=`<div class="login-wrap"><div class="login">
   <img class="login-logo" src="/logo.jpg" alt="Team Medeiros — Strength Training and Hypertrophy">
@@ -73,12 +75,12 @@ function loginView(hasCoach,area="coach",values={}){
     <button type="button" role="tab" data-area="student" aria-selected="${!isCoach}" class="${!isCoach?"active":""}">Área do aluno</button>
   </div>
   <h1>${title}</h1>
-  <p class="muted login-subtitle">${subtitle}</p>
+  ${stateNote?`<p class="muted login-state">${stateNote}</p>`:""}
   ${showForm?`<form id="f">${hasCoach?"":`<label for="login-name">Seu nome</label><input id="login-name" name="name" required autocomplete="name" value="${esc(values.name||"")}">`}
   <label for="login-username">Usuário</label><input id="login-username" name="username" required autocomplete="username" value="${esc(values.username||"")}">
   <label for="login-password">Senha</label><input id="login-password" name="password" type="password" required autocomplete="${hasCoach?"current-password":"new-password"}" value="${esc(values.password||"")}">
   <button class="login-submit">${hasCoach?"Entrar":"Criar e entrar"}</button></form>`
-  :`<p class="login-note">O treinador ainda precisa liberar o acesso. Assim que ele criar seu usuário, entre por aqui com o login e a senha que ele passar.</p>`}
+  :`<p class="login-note">Acesso ainda não liberado pelo treinador.</p>`}
   ${hasCoach&&isCoach?`<p class="login-forgot"><a href="#" id="forgot" class="muted">Esqueci a senha do coach</a></p>
   <form id="reset" hidden>
   <p class="muted">Redefinição só do coach, com o código definido no Railway (variável COACH_RESET_CODE). Não há recuperação por e-mail.</p>
@@ -182,11 +184,11 @@ async function studentsView(c){
   await loadStudents();
   c.innerHTML=`<div class="card"><h3>Novo aluno</h3><form id="nf"><div class="grid2">
   <div><label>Nome</label><input name="name" required><label>Login do aluno</label><input name="username" required><label>Senha inicial</label><input name="password" required></div>
-  <div><label>Objetivo</label><input name="goal"><label>Plano</label><select name="plan">${planOptions("")}</select><label>Valor do plano (R$)</label><input name="plan_value" type="number" step="0.01" min="0"><label>Data de início do plano</label><input name="plan_start" type="date" value="${todayLocal()}"><label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date"></div></div>
+  <div><label>Objetivo</label><input name="goal"><label>Serviço</label><select name="has_diet">${serviceOptions(1)}</select><label>Plano</label><select name="plan">${planOptions("")}</select><label>Valor do plano (R$)</label><input name="plan_value" type="number" step="0.01" min="0"><label>Data de início do plano</label><input name="plan_start" type="date" value="${todayLocal()}"><label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date"></div></div>
   <label>Telefone/WhatsApp</label><input name="phone"><label>E-mail</label><input name="email"><label>Observações</label><textarea name="notes"></textarea>
   <button>Cadastrar aluno</button></form></div>
   <div class="card"><h3>Alunos</h3>${STUDENTS.length?`<table><tr><th>Nome</th><th>Login</th><th>Plano</th><th>Vencimento</th><th>Status</th><th></th></tr>
-  ${STUDENTS.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.username)}</td><td>${esc(s.plan)} ${s.plan_value?money(s.plan_value):""}</td><td>${fmtDate(s.due_date)}</td><td>${esc(s.status)}</td>
+  ${STUDENTS.map(s=>`<tr><td>${esc(s.name)}${s.has_diet===0?' <span class="badge">Só treino</span>':""}</td><td>${esc(s.username)}</td><td>${esc(s.plan)} ${s.plan_value?money(s.plan_value):""}</td><td>${fmtDate(s.due_date)}</td><td>${esc(s.status)}</td>
   <td><button class="small ghost" data-open="${s.id}">Ficha</button> <button class="small danger" data-del="${s.id}">Excluir</button></td></tr>`).join("")}</table>`:"<p>Nenhum aluno cadastrado.</p>"}</div><div id="detail"></div>`;
   $("#nf").onsubmit=async e=>{e.preventDefault();try{await api("/api/students",{method:"POST",body:fd(e.target)});toast("Aluno cadastrado");studentsView(c);}catch(err){toast(err.message);}};
   bindPlan($("#nf"));
@@ -198,9 +200,9 @@ async function studentDetail(c,id){
   c.innerHTML=`<div class="card"><h3>Ficha — ${esc(s.name)}</h3>
   <p class="muted">Dados · Plano e financeiro · Dieta · Treino · Histórico da dieta · Check-ins</p>
   ${d.metrics?.checkinOverdueDays>0?`<p><span class="alert-badge">Em atraso há ${d.metrics.checkinOverdueDays} dia(s) no check-in</span></p>`:""}
-  <p class="muted">Plano: <b>${esc(s.plan||"-")}${s.plan_value?` — ${money(s.plan_value)}`:""}</b>${s.plan_start?` · Início: <b>${fmtDate(s.plan_start)}</b>`:""} · Vencimento: <b>${fmtDate(s.due_date)}</b></p>
+  <p class="muted">Plano: <b>${esc(s.plan||"-")}${s.plan_value?` — ${money(s.plan_value)}`:""}</b>${s.plan_start?` · Início: <b>${fmtDate(s.plan_start)}</b>`:""} · Vencimento: <b>${fmtDate(s.due_date)}</b> · Serviço: <b>${s.has_diet===0?"Só treino":"Treino + Dieta"}</b></p>
   <form id="ef"><div class="grid2"><div><label>Nome</label><input name="name" value="${esc(s.name)}"><label>Login</label><input name="username" value="${esc(s.username)}">
-  <label>Nova senha (opcional)</label><input name="password"><label>Objetivo</label><input name="goal" value="${esc(s.goal)}"></div>
+  <label>Nova senha (opcional)</label><input name="password"><label>Objetivo</label><input name="goal" value="${esc(s.goal)}"><label>Serviço</label><select name="has_diet">${serviceOptions(s.has_diet)}</select></div>
   <div><label>Plano</label><select name="plan">${planOptions(s.plan)}</select><label>Valor</label><input name="plan_value" type="number" step="0.01" min="0" value="${s.plan_value}">
   <label>Data de início do plano</label><input name="plan_start" type="date" value="${esc(s.plan_start||"")}">
   <label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date" value="${esc(s.due_date||"")}"><label>Status</label>
@@ -579,7 +581,9 @@ async function studentMessagesView(c){
 
 const STUDENT_NAV=[["treino","Meu treino"],["dieta","Minha dieta"],["checkin","Check-in"],["feedbacks","Feedbacks"],["mensagens","Fale com o Medeiros"],["evolucao","Evolução"],["ranking","Ranking"]];
 async function studentView(section){
-  shell(STUDENT_NAV.find(n=>n[0]===section)?.[1]||"Área do aluno",STUDENT_NAV,section);
+  const nav=ME?.has_diet===0?STUDENT_NAV.filter(n=>n[0]!=="dieta"):STUDENT_NAV;
+  if(section==="dieta"&&ME?.has_diet===0) section="treino";
+  shell(nav.find(n=>n[0]===section)?.[1]||"Área do aluno",nav,section);
   const c=$("#content");
   try{
     if(section==="mensagens"){ await studentMessagesView(c); return; }

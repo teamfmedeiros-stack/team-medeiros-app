@@ -54,6 +54,7 @@ addColumn("diet_items","sodium","REAL DEFAULT 0");
 addColumn("students","due_day","INTEGER DEFAULT 10");
 addColumn("students","due_date","TEXT");
 addColumn("students","plan_start","TEXT");
+addColumn("students","has_diet","INTEGER DEFAULT 1");
 addColumn("payments","origin","TEXT DEFAULT ''");
 addColumn("workouts","weekdays","TEXT DEFAULT '[]'");
 addColumn("diet_meals","meal_time","TEXT DEFAULT ''");
@@ -149,6 +150,13 @@ function planFields(b){
   let value=num(b?.plan_value);
   if(!value&&canonical) value=PLAN_VALUES[canonical];
   return {plan:canonical||raw,value};
+}
+// Serviço do aluno: Treino + Dieta (has_diet=1, padrão) ou Só treino (0).
+// Sem o campo no corpo, preserva o valor atual (aluno antigo = com dieta).
+function hasDietValue(b,existing=null){
+  const v=b?.has_diet;
+  if(v===undefined||v===null||v==="") return existing?.has_diet===0?0:1;
+  return (v===0||v===false||v==="0"||v==="false"||v==="so_treino")?0:1;
 }
 // Resolve plano/valor/início/vencimento do aluno. No cadastro, início padrão
 // é hoje; na edição de aluno antigo sem início, não inventa data (mantém o
@@ -421,7 +429,7 @@ async function api(req,res,url){
     const a=auth(req); const hasCoach=!!db.prepare("SELECT id FROM coach").get();
     if(!a) return send(res,200,{user:null,hasCoach});
     if(a.role==="coach"){ const c=db.prepare("SELECT name,username FROM coach WHERE id=1").get(); return send(res,200,{user:{role:"coach",...c},hasCoach}); }
-    const s=db.prepare("SELECT id,name,username,goal,plan FROM students WHERE id=?").get(a.userId);
+    const s=db.prepare("SELECT id,name,username,goal,plan,has_diet FROM students WHERE id=?").get(a.userId);
     return send(res,200,{user:s?{role:"student",...s}:null,hasCoach});
   }
   if(p==="/api/setup"&&method==="POST"){
@@ -483,10 +491,10 @@ async function api(req,res,url){
 
   // ----- Aluno -----
   if(p==="/api/student/area"&&method==="GET"){ const a=needStudent(); if(!a) return;
-    const student=db.prepare("SELECT id,name,username,goal,plan,plan_value,due_day,due_date,plan_start FROM students WHERE id=?").get(a.userId);
+    const student=db.prepare("SELECT id,name,username,goal,plan,plan_value,due_day,due_date,plan_start,has_diet FROM students WHERE id=?").get(a.userId);
     return send(res,200,{student,
       workouts:db.prepare("SELECT * FROM workouts WHERE student_id=? AND published=1 ORDER BY id DESC").all(a.userId).map(workoutFull),
-      diets:db.prepare("SELECT * FROM diets WHERE student_id=? AND published=1 ORDER BY id DESC").all(a.userId).map(dietFull),
+      diets:student?.has_diet===0?[]:db.prepare("SELECT * FROM diets WHERE student_id=? AND published=1 ORDER BY id DESC").all(a.userId).map(dietFull),
       checkins:photosForCheckins(db.prepare("SELECT * FROM checkins WHERE student_id=? ORDER BY id DESC").all(a.userId)),
       volumeSeries:volumeSeries(a.userId), volumeByGroup:volumeByGroup(a.userId), ranking:ranking()});
   }
@@ -563,13 +571,13 @@ async function api(req,res,url){
       ranking:ranking().slice(0,5)});
   }
   if(p==="/api/students"&&method==="GET"){ if(!needCoach()) return;
-    return send(res,200,{students:db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,status,notes,created_at FROM students ORDER BY name").all()}); }
+    return send(res,200,{students:db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,has_diet,status,notes,created_at FROM students ORDER BY name").all()}); }
   if(p==="/api/students"&&method==="POST"){ if(!needCoach()) return; const b=await body(req);
     if(!b.name||!b.username||String(b.password||"").length<6) return send(res,400,{error:"Nome, login e senha (mín. 6) são obrigatórios"});
     const {salt,hash}=hashPassword(b.password);
     try{ const pf=studentPlanFields(b,null,true);
-      const id=db.prepare("INSERT INTO students(name,username,pass_hash,salt,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,status,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(str(b.name),str(b.username).trim().toLowerCase(),hash,salt,str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,pf.due?Number(pf.due.slice(8,10)):Math.round(num(b.due_day,10)),pf.due,pf.start,str(b.status,"ativo"),str(b.notes)).lastInsertRowid;
+      const id=db.prepare("INSERT INTO students(name,username,pass_hash,salt,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,has_diet,status,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(str(b.name),str(b.username).trim().toLowerCase(),hash,salt,str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,pf.due?Number(pf.due.slice(8,10)):Math.round(num(b.due_day,10)),pf.due,pf.start,hasDietValue(b),str(b.status,"ativo"),str(b.notes)).lastInsertRowid;
       syncPlanPayments(id,str(b.name),pf,true);
       return send(res,201,{ok:true,id}); }catch(e){ return send(res,409,{error:"Login já existe"}); } }
   if((m=p.match(/^\/api\/students\/(\d+)$/))&&(method==="PUT"||method==="DELETE")){ if(!needCoach()) return; const id=Number(m[1]);
@@ -581,14 +589,14 @@ async function api(req,res,url){
     if(b.password&&String(b.password).length<6) return send(res,400,{error:"Senha mínima de 6 caracteres"});
     const pf=studentPlanFields(b,existing,false);
     try{
-    db.prepare("UPDATE students SET name=?,username=?,phone=?,email=?,goal=?,plan=?,plan_value=?,due_day=?,due_date=?,plan_start=?,status=?,notes=? WHERE id=?")
-      .run(str(b.name),str(b.username).trim().toLowerCase(),str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,pf.due?Number(pf.due.slice(8,10)):Math.round(num(b.due_day,10)),pf.due,pf.start,str(b.status,"ativo"),str(b.notes),id);
+    db.prepare("UPDATE students SET name=?,username=?,phone=?,email=?,goal=?,plan=?,plan_value=?,due_day=?,due_date=?,plan_start=?,has_diet=?,status=?,notes=? WHERE id=?")
+      .run(str(b.name),str(b.username).trim().toLowerCase(),str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,pf.due?Number(pf.due.slice(8,10)):Math.round(num(b.due_day,10)),pf.due,pf.start,hasDietValue(b,existing),str(b.status,"ativo"),str(b.notes),id);
     }catch(e){ return send(res,409,{error:"Login já existe"}); }
     syncPlanPayments(id,str(b.name),pf,false);
     if(b.password){ const {salt,hash}=hashPassword(b.password); db.prepare("UPDATE students SET pass_hash=?,salt=? WHERE id=?").run(hash,salt,id); }
     return send(res,200,{ok:true}); }
   if((m=p.match(/^\/api\/students\/(\d+)\/full$/))&&method==="GET"){ if(!needCoach()) return; const id=Number(m[1]);
-    const student=db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,status,notes FROM students WHERE id=?").get(id);
+    const student=db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,has_diet,status,notes FROM students WHERE id=?").get(id);
     if(!student) return send(res,404,{error:"Aluno não encontrado"});
     return send(res,200,{student,aiConfigured:AI_CONFIGURED,
       workouts:db.prepare("SELECT * FROM workouts WHERE student_id=? ORDER BY id DESC").all(id).map(workoutFull),
