@@ -7,7 +7,21 @@ label{font-size:13px;color:#c9c9c9}.card{background:#141416;border:1px solid #29
 .layout{display:flex;min-height:100vh}.side{width:240px;background:#101012;border-right:1px solid #29292e;padding:18px;position:sticky;top:0;height:100vh;overflow:auto}
 .side img{width:100%;border-radius:12px;margin-bottom:16px}.side button{display:block;width:100%;text-align:left;background:transparent;color:#eee;margin:4px 0;padding:10px 12px}
 .side button.active{background:#fff;color:#111}.main{flex:1;padding:24px;max-width:1150px;margin:0 auto;width:100%}
-.login{max-width:430px;margin:6vh auto;padding:20px}.login img{width:100%;border-radius:16px;margin-bottom:18px}
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:28px 16px;background:radial-gradient(720px 420px at 50% -80px,rgba(255,255,255,.14),transparent 65%),radial-gradient(900px 600px at 50% 115%,rgba(255,255,255,.06),transparent 60%),linear-gradient(180deg,#101012 0%,#0a0a0b 55%,#060607 100%)}
+.login{width:100%;max-width:430px;text-align:center}
+.login-logo{width:min(300px,78vw);aspect-ratio:1;object-fit:cover;border-radius:20px;margin:0 auto 18px;display:block;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.login-card{text-align:left;margin:0;padding:22px;border-radius:20px;background:rgba(20,20,22,.92);box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.login-card h1{font-size:24px;margin:18px 0 6px}
+.login-subtitle{margin:0 0 18px;line-height:1.45}
+.login-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#101012;border:1px solid #34343a;border-radius:999px;padding:4px}
+.login-tabs button{background:transparent;color:#a8a8ad;border-radius:999px;padding:10px 8px;font-size:14px}
+.login-tabs button.active{background:#fff;color:#111}
+.login-submit{width:100%;padding:12px 16px;margin-top:4px}
+.login-forgot{text-align:center;margin:16px 0 0}
+.login-note{background:#101012;border:1px solid #29292e;border-radius:12px;padding:14px;line-height:1.5;margin:0}
+.login-card input:focus{border-color:#fff;outline:none}
+button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #fff;outline-offset:2px}
+@media(max-width:560px){.login-wrap{padding:20px 14px;align-items:start}.login-logo{width:min(240px,70vw);margin-bottom:14px}.login-card{padding:18px}.login-card h1{font-size:22px}.login-tabs button{font-size:13px;padding:10px 4px}}
 .muted{color:#a8a8ad;font-size:14px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.spacer{flex:1}
 table{width:100%;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #29292e;text-align:left;font-size:14px}
 .badge{display:inline-block;background:#26262b;border:1px solid #3a3a3f;border-radius:999px;padding:3px 10px;font-size:12px}

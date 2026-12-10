@@ -57,25 +57,46 @@ async function boot(){ const d=await api("/api/me"); ME=d.user;
   if(!ME) return loginView(d.hasCoach);
   if(ME.role==="coach") coachView("dashboard"); else studentView("treino"); }
 
-function loginView(hasCoach){
-  app.innerHTML=`<div class="login"><img src="/logo.jpg" alt="Team Medeiros">
-  <div class="card"><h1>${hasCoach?"Entrar":"Configurar o coach"}</h1>
-  <p class="muted">${hasCoach?"Coach e alunos entram com o mesmo login.":"Primeiro acesso: crie o usuário do coach. Depois cadastre os alunos com login e senha próprios."}</p>
-  <form id="f">${hasCoach?"":'<label>Seu nome</label><input name="name" required>'}
-  <label>Usuário</label><input name="username" required autocomplete="username">
-  <label>Senha</label><input name="password" type="password" required autocomplete="current-password">
-  <button style="width:100%">${hasCoach?"Entrar":"Criar e entrar"}</button></form>
-  ${hasCoach?`<p style="text-align:center"><a href="#" id="forgot" class="muted">Esqueci a senha do coach</a></p>
+function loginView(hasCoach,area="coach",values={}){
+  const isCoach=area!=="student";
+  const title=!hasCoach&&isCoach?"Criar acesso do treinador":isCoach?"Área do treinador":"Área do aluno";
+  const subtitle=!hasCoach&&isCoach
+    ?"Primeiro acesso: crie o usuário do treinador. Depois cadastre os alunos com login e senha próprios."
+    :isCoach?"Acesse sua gestão: alunos, treinos, dietas, check-ins e financeiro."
+    :"Acesse seu treino, dieta e check-ins.";
+  const showForm=hasCoach||isCoach;
+  app.innerHTML=`<div class="login-wrap"><div class="login">
+  <img class="login-logo" src="/logo.jpg" alt="Team Medeiros — Strength Training and Hypertrophy">
+  <div class="card login-card">
+  <div class="login-tabs" role="tablist" aria-label="Escolha a área de acesso">
+    <button type="button" role="tab" data-area="coach" aria-selected="${isCoach}" class="${isCoach?"active":""}">Área do treinador</button>
+    <button type="button" role="tab" data-area="student" aria-selected="${!isCoach}" class="${!isCoach?"active":""}">Área do aluno</button>
+  </div>
+  <h1>${title}</h1>
+  <p class="muted login-subtitle">${subtitle}</p>
+  ${showForm?`<form id="f">${hasCoach?"":`<label for="login-name">Seu nome</label><input id="login-name" name="name" required autocomplete="name" value="${esc(values.name||"")}">`}
+  <label for="login-username">Usuário</label><input id="login-username" name="username" required autocomplete="username" value="${esc(values.username||"")}">
+  <label for="login-password">Senha</label><input id="login-password" name="password" type="password" required autocomplete="${hasCoach?"current-password":"new-password"}" value="${esc(values.password||"")}">
+  <button class="login-submit">${hasCoach?"Entrar":"Criar e entrar"}</button></form>`
+  :`<p class="login-note">O treinador ainda precisa liberar o acesso. Assim que ele criar seu usuário, entre por aqui com o login e a senha que ele passar.</p>`}
+  ${hasCoach&&isCoach?`<p class="login-forgot"><a href="#" id="forgot" class="muted">Esqueci a senha do coach</a></p>
   <form id="reset" hidden>
   <p class="muted">Redefinição só do coach, com o código definido no Railway (variável COACH_RESET_CODE). Não há recuperação por e-mail.</p>
-  <label>Usuário do coach</label><input name="username" required autocomplete="username">
-  <label>Código de redefinição</label><input name="code" type="password" required autocomplete="off">
-  <label>Nova senha</label><input name="newPassword" type="password" required autocomplete="new-password">
-  <button style="width:100%">Redefinir senha do coach</button>
+  <label for="reset-username">Usuário do coach</label><input id="reset-username" name="username" required autocomplete="username">
+  <label for="reset-code">Código de redefinição</label><input id="reset-code" name="code" type="password" required autocomplete="off">
+  <label for="reset-password">Nova senha</label><input id="reset-password" name="newPassword" type="password" required autocomplete="new-password">
+  <button class="login-submit">Redefinir senha do coach</button>
   <p class="muted" id="resetmsg"></p></form>`:""}
-  </div></div>`;
-  $("#f").onsubmit=async e=>{e.preventDefault();try{await api(hasCoach?"/api/login":"/api/setup",{method:"POST",body:fd(e.target)});boot();}catch(err){toast(err.message);}};
-  if(hasCoach){
+  </div></div></div>`;
+  document.querySelectorAll("[data-area]").forEach(b=>b.onclick=()=>{
+    const form=$("#f");
+    loginView(hasCoach,b.dataset.area,form?fd(form):values);
+  });
+  const form=$("#f");
+  if(form) form.onsubmit=async e=>{e.preventDefault();
+    try{await api(hasCoach?"/api/login":"/api/setup",{method:"POST",body:{...fd(e.target),role:isCoach?"coach":"student"}});boot();}
+    catch(err){toast(err.message);}};
+  if(hasCoach&&isCoach){
     $("#forgot").onclick=e=>{e.preventDefault();const r=$("#reset");r.hidden=!r.hidden;};
     $("#reset").onsubmit=async e=>{e.preventDefault();const msg=$("#resetmsg");msg.textContent="";
       try{await api("/api/coach-reset-password",{method:"POST",body:fd(e.target)});

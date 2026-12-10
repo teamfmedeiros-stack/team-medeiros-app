@@ -436,10 +436,19 @@ async function api(req,res,url){
     const now=Date.now(), att=(loginAttempts.get(ip)||[]).filter(t=>now-t<15*60e3);
     if(att.length>=20) return send(res,429,{error:"Muitas tentativas. Aguarde alguns minutos."});
     const b=await body(req), username=str(b.username).trim().toLowerCase();
+    const expectedRole=b.role==="coach"||b.role==="student"?b.role:null;
     const coach=db.prepare("SELECT * FROM coach WHERE username=?").get(username);
-    if(coach&&verifyPassword(b.password,coach.salt,coach.pass_hash)){ createSession(res,req,"coach",1); return send(res,200,{ok:true,role:"coach"}); }
+    const coachOk=!!(coach&&verifyPassword(b.password,coach.salt,coach.pass_hash));
     const st=db.prepare("SELECT * FROM students WHERE username=? AND status='ativo'").get(username);
-    if(st&&verifyPassword(b.password,st.salt,st.pass_hash)){ createSession(res,req,"student",st.id); return send(res,200,{ok:true,role:"student"}); }
+    const studentOk=!!(st&&verifyPassword(b.password,st.salt,st.pass_hash));
+    const actualRole=coachOk?"coach":studentOk?"student":null;
+    if(actualRole&&expectedRole&&actualRole!==expectedRole){
+      return send(res,403,{error:actualRole==="student"
+        ?"Esse acesso é de aluno. Use a Área do aluno."
+        :"Esse acesso é do treinador. Use a Área do treinador."});
+    }
+    if(coachOk){ createSession(res,req,"coach",1); return send(res,200,{ok:true,role:"coach"}); }
+    if(studentOk){ createSession(res,req,"student",st.id); return send(res,200,{ok:true,role:"student"}); }
     att.push(now); loginAttempts.set(ip,att);
     return send(res,401,{error:"Usuário ou senha incorretos"});
   }
