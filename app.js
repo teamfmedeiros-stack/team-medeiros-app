@@ -73,7 +73,7 @@ function draftActionsHtml(kind,x){
 function bindDraftActions(root,onDone){
   const bind=(attr,fn)=>root.querySelectorAll(`[${attr}]`).forEach(b=>b.onclick=async()=>{
     b.disabled=true;
-    try{await fn(b.dataset[attr.replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]);if(onDone)await onDone();}
+    try{await fn(b.getAttribute(attr));if(onDone)await onDone();}
     catch(err){toast(err.message);b.disabled=false;}});
   bind("data-publish-workout",async id=>{await api(`/api/workouts/${id}/publish`,{method:"POST",body:{}});toast("Treino aprovado e publicado para o aluno");});
   bind("data-publish-diet",async id=>{await api(`/api/diets/${id}/publish`,{method:"POST",body:{}});toast("Dieta aprovada e publicada para o aluno");});
@@ -724,11 +724,12 @@ async function aiView(c){
     }catch(err){note.textContent=err.message;btn.disabled=false;}
     finally{btn.textContent="Montar para o aluno (editar antes de aprovar)";}};
   $("#draft-open-student").onclick=async()=>{
+    if(!lastCreated){toast("Toque primeiro em “Montar para o aluno (editar antes de aprovar)”");return;}
     if(!lastStudentId)return;
     await coachView("students");
     const detail=$("#detail");if(detail)studentDetail(detail,lastStudentId);};
   $("#draft-edit-first").onclick=()=>{
-    if(!lastCreated)return;
+    if(!lastCreated){toast("Toque primeiro em “Montar para o aluno (editar antes de aprovar)”");return;}
     if(lastCreated.workouts?.length)coachView("workouts",lastCreated.workouts[0]);
     else if(lastCreated.diets?.length)coachView("diets",lastCreated.diets[0]);};
   const draftForm=$("#df2"),retryBtn=$("#draft-retry");
