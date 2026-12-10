@@ -14,7 +14,7 @@ const PHOTO_MAX_BYTES = Math.max(1, Number(process.env.PHOTO_MAX_MB || 5)) * 102
 const AI_PROVIDER = (process.env.AI_PROVIDER || "").trim().toLowerCase();
 const AI_API_KEY = (process.env.AI_API_KEY || "").trim();
 const AI_MODEL_RAW = (process.env.AI_MODEL || "").trim();
-const AI_MODEL = /^[A-Za-z0-9._-]+$/.test(AI_MODEL_RAW) ? AI_MODEL_RAW : "gemini-2.5-flash-lite";
+const AI_MODEL = /^[A-Za-z0-9._-]+$/.test(AI_MODEL_RAW) ? AI_MODEL_RAW : "gemini-flash-latest";
 // Gemini é o provedor ligado: AI_PROVIDER pode ficar vazio se houver chave,
 // mas um provedor diferente não é aceito silenciosamente.
 const AI_CONFIGURED = Boolean(AI_API_KEY && (!AI_PROVIDER || AI_PROVIDER === "gemini"));
@@ -279,67 +279,120 @@ function aiNotConfiguredError(){
     return {status:409,error:`Provedor de IA "${AI_PROVIDER}" não é o ligado neste app. Use AI_PROVIDER=gemini e uma AI_API_KEY do Google AI Studio nas variáveis do Railway. Nenhum dado saiu do app.`};
   return {status:409,error:"IA ainda não conectada. Para ativar, crie uma chave no Google AI Studio e configure AI_PROVIDER=gemini e AI_API_KEY nas variáveis do Railway (nunca no chat nem no GitHub). Nenhum dado saiu do app."};
 }
+const AI_PROMPT_MAX=14000;
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function geminiGenerate(parts,maxOutputTokens=4096){
   if(!AI_CONFIGURED){ const e=aiNotConfiguredError(); throw Object.assign(new Error(e.error),{status:e.status}); }
-  const ctrl=new AbortController();
-  const timer=setTimeout(()=>ctrl.abort(),60000);
-  let resp;
-  try{
-    resp=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(AI_MODEL)}:generateContent`,{
-      method:"POST",
-      headers:{"Content-Type":"application/json","x-goog-api-key":AI_API_KEY},
-      body:JSON.stringify({contents:[{role:"user",parts}],
-        generationConfig:{temperature:0.4,maxOutputTokens}}),
-      signal:ctrl.signal});
-  }catch(e){
-    throw Object.assign(new Error(e?.name==="AbortError"
-      ? "A IA demorou demais para responder. Tente de novo em instantes."
-      : "Não consegui falar com a IA agora (rede). Tente de novo em instantes."),{status:502});
-  }finally{ clearTimeout(timer); }
-  let data=null; try{ data=await resp.json(); }catch{}
-  if(!resp.ok){
+  let useThinking=true,retriedTransient=false,retriedThinking=false;
+  for(;;){
+    const ctrl=new AbortController();
+    const timer=setTimeout(()=>ctrl.abort(),28000);
+    let resp;
+    try{
+      const generationConfig={temperature:0.4,maxOutputTokens:Math.min(maxOutputTokens,4096)};
+      // Reduz o "thinking" (latência/custo); modelo que não aceita o campo
+      // retorna 400 citando thinking e repetimos uma vez sem ele.
+      if(useThinking) generationConfig.thinkingConfig={thinkingBudget:0};
+      resp=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(AI_MODEL)}:generateContent`,{
+        method:"POST",
+        headers:{"Content-Type":"application/json","x-goog-api-key":AI_API_KEY},
+        body:JSON.stringify({contents:[{role:"user",parts}],generationConfig}),
+        signal:ctrl.signal});
+    }catch(e){
+      if(!retriedTransient){ retriedTransient=true; await sleep(700); continue; }
+      throw Object.assign(new Error(e?.name==="AbortError"
+        ? "A geração demorou demais. Tente de novo em instantes."
+        : "Não consegui falar com a IA agora (rede). Tente de novo em instantes."),{status:502});
+    }finally{ clearTimeout(timer); }
+    let data=null; try{ data=await resp.json(); }catch{}
+    if(resp.ok){
+      const text=(data?.candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("").trim();
+      if(!text) throw Object.assign(new Error("A IA não retornou texto desta vez. Tente de novo, talvez com instruções mais curtas."),{status:502});
+      return text;
+    }
+    const providerMsg=String(data?.error?.message||"");
+    if(resp.status===400&&useThinking&&!retriedThinking&&/thinking/i.test(providerMsg)){
+      useThinking=false; retriedThinking=true; continue;
+    }
+    if(resp.status>=500&&!retriedTransient){ retriedTransient=true; await sleep(700); continue; }
     const msg=resp.status===429
       ? "A cota da IA foi atingida por agora. Aguarde um pouco ou confira o plano/faturamento no Google AI Studio."
       : (resp.status===400||resp.status===401||resp.status===403)
         ? "A IA recusou o pedido: confira se a AI_API_KEY do Railway está correta e ativa no Google AI Studio."
         : resp.status===404
-          ? "Modelo de IA não encontrado: confira o AI_MODEL nas variáveis do Railway (padrão: gemini-2.5-flash-lite)."
+          ? "Modelo de IA não encontrado: confira o AI_MODEL nas variáveis do Railway (padrão: gemini-flash-latest)."
           : "A IA está indisponível no momento. Tente de novo em instantes.";
     throw Object.assign(new Error(msg),{status:502});
   }
-  const text=(data?.candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("").trim();
-  if(!text) throw Object.assign(new Error("A IA não retornou texto desta vez. Tente de novo, talvez com instruções mais curtas."),{status:502});
-  return text;
 }
-function aiArchiveText(){
-  const items=db.prepare("SELECT title,kind,content FROM ai_archive ORDER BY id").all();
-  let out="",used=0;
+function aiArchiveText(kind,budget){
+  const all=db.prepare("SELECT title,kind,content FROM ai_archive ORDER BY id").all();
+  // Só o relevante ao tipo pedido; regras sempre entram. Prioridade:
+  // regras > itens do tipo > metodologia genérica.
+  const isRules=i=>/regra/i.test(i.title);
+  const items=all.filter(i=>isRules(i)||i.kind===kind||i.kind==="metodologia")
+    .sort((a,b)=>(isRules(a)?0:a.kind===kind?1:2)-(isRules(b)?0:b.kind===kind?1:2));
+  let out="",truncated=false;
   for(const i of items){
     const chunk=`\n\n### [${i.kind}] ${i.title}\n${i.content}`;
-    if(used+chunk.length>80000){ out+="\n\n[acervo truncado por tamanho]"; break; }
-    out+=chunk; used+=chunk.length;
+    if(out.length+chunk.length<=budget){ out+=chunk; continue; }
+    const room=budget-out.length;
+    if(room>300) out+=chunk.slice(0,room-60)+"\n[acervo truncado por tamanho]";
+    truncated=true; break;
   }
-  return {count:items.length,text:out||"\n(nenhum texto de acervo registrado ainda)"};
+  if(!out) out="\n(nenhum texto de acervo relevante registrado ainda)";
+  return {count:all.length,text:out,truncated};
 }
-function aiBankList(kind){
+function aiBankList(kind,budget,contextText=""){
   if(kind==="dieta"){
-    const rows=db.prepare("SELECT name,kcal,protein,carbs,fat FROM foods ORDER BY name").all();
-    return "ALIMENTOS PERMITIDOS (banco TACO do app; valores por 100 g: kcal, proteína/carbo/gordura em g). Use somente estes nomes, exatamente como escritos:\n"
-      +rows.map(r=>`- ${r.name} (${Math.round(r.kcal||0)} kcal, P ${r.protein??0} / C ${r.carbs??0} / G ${r.fat??0})`).join("\n");
+    const rows=db.prepare("SELECT name,kcal FROM foods ORDER BY name").all();
+    const ctx=normName(contextText);
+    // Prioriza alimentos citados no acervo/instruções e básicos comuns;
+    // completa com amostra espaçada do banco até o teto (não só o começo
+    // do alfabeto).
+    const staples=["arroz","frango","ovo","whey","tapioca","aveia","banana","batata","feijao","tilapia","carne","iogurte","pao","macarrao","atum","leite","queijo","amendoim","castanha","azeite","brocolis","alface","tomate","maca","laranja","mamao","cuscuz","mandioca","patinho","salmao"];
+    const score=r=>{ const n=normName(r.name);
+      if(ctx&&ctx.includes(n)) return 0;
+      if(staples.some(w=>n.includes(w))) return 1;
+      return 2; };
+    const picked=[],seen=new Set();
+    const add=r=>{ if(r&&!seen.has(r.name)){ seen.add(r.name); picked.push(r); } };
+    rows.filter(r=>score(r)===0).forEach(add);
+    rows.filter(r=>score(r)===1).forEach(add);
+    const rest=rows.filter(r=>score(r)===2);
+    const step=Math.max(1,Math.floor(rest.length/120));
+    for(let i=0;i<rest.length;i+=step) add(rest[i]);
+    let out="ALIMENTOS PERMITIDOS (banco TACO do app; kcal por 100 g). Use somente estes nomes, exatamente como escritos: ";
+    for(const r of picked){
+      const item=`${r.name} (${Math.round(r.kcal||0)} kcal); `;
+      if(out.length+item.length>budget) break;
+      out+=item;
+    }
+    return out;
   }
   const rows=db.prepare("SELECT name,muscle_group FROM exercise_library ORDER BY muscle_group,name").all();
-  return "EXERCÍCIOS PERMITIDOS (banco de exercícios do app, por grupamento). Use somente estes nomes, exatamente como escritos:\n"
-    +rows.map(r=>`- ${r.name} [${r.muscle_group}]`).join("\n");
+  const byGroup=new Map();
+  for(const r of rows){
+    if(!byGroup.has(r.muscle_group)) byGroup.set(r.muscle_group,[]);
+    byGroup.get(r.muscle_group).push(r.name);
+  }
+  let out="EXERCÍCIOS PERMITIDOS (banco do app, por grupamento). Use somente estes nomes, exatamente como escritos:\n";
+  for(const [g,names] of byGroup){
+    const line=`${g}: ${names.join("; ")}\n`;
+    if(out.length+line.length>budget){ out+="[lista truncada por tamanho]\n"; break; }
+    out+=line;
+  }
+  return out;
 }
 function aiDraftPrompt(kind,student,instructions){
-  const archive=aiArchiveText();
   const studentText=student
     ? `Aluno selecionado: ${student.name}. Serviço: ${student.has_diet===0?"Só treino (sem dieta)":"Treino + Dieta"}. Plano: ${student.plan||"não informado"}.`
     : "Nenhum aluno selecionado (rascunho genérico no estilo do coach).";
   const format=kind==="dieta"
-    ? `Formato da dieta (igual ao app): título; refeições numeradas "Refeição 1", "Refeição 2", ... com alimentos em gramas (g) ou ml, substituições com "ou" quando fizer sentido no estilo do acervo; ao final, "Suplementação essencial" e "Observações finais". Não invente calorias/macros: se citar, calcule só a partir dos valores por 100 g da lista de alimentos. Não invente suplemento que não esteja no acervo.`
+    ? `Formato da dieta (igual ao app): título; refeições numeradas "Refeição 1", "Refeição 2", ... com alimentos em gramas (g) ou ml, substituições com "ou" quando fizer sentido no estilo do acervo; ao final, "Suplementação essencial" e "Observações finais". Não invente calorias/macros: se citar, calcule só a partir dos kcal por 100 g da lista de alimentos. Não invente suplemento que não esteja no acervo.`
     : `Formato do treino (igual ao app): divisão da semana (dias SEG a DOM) e, para cada treino/grupamento, os exercícios numerados com as fases Aquecimento, Preparo e Trabalho — cada fase com séries x repetições e descanso — mais Método e Observações por exercício quando o estilo do acervo pedir. Não invente carga em kg: deixe a carga para o coach/aluno anotarem.`;
-  const prompt=`Você é o assistente do coach Felipe Medeiros (Team Medeiros) e monta apenas um RASCUNHO de ${kind} no estilo dele, para ele revisar, editar e aprovar. Nada é enviado ao aluno automaticamente.
+  const instr=instructions.length>1200?instructions.slice(0,1200)+"\n[instruções truncadas por tamanho]":instructions;
+  const head=`Você é o assistente do coach Felipe Medeiros (Team Medeiros) e monta apenas um RASCUNHO de ${kind} no estilo dele, para ele revisar, editar e aprovar. Nada é enviado ao aluno automaticamente.
 
 REGRAS OBRIGATÓRIAS:
 - Siga a metodologia e os exemplos do acervo abaixo; quando o acervo não cobrir algo, não invente: sinalize com "[coach: definir]".
@@ -353,12 +406,15 @@ ${format}
 ${studentText}
 
 INSTRUÇÕES DO COACH:
-${instructions||"(sem instruções adicionais; siga o acervo)"}
-
-ACERVO E METODOLOGIA DO COACH (${archive.count} texto(s)):${archive.text}
-
-${aiBankList(kind)}`;
-  return {prompt,archiveCount:archive.count};
+${instr||"(sem instruções adicionais; siga o acervo)"}
+`;
+  const bankBudget=kind==="dieta"?3500:3000;
+  // Acervo entra com o que sobra do teto total (regras do head nunca cortam).
+  const archiveBudget=Math.max(1500,AI_PROMPT_MAX-head.length-bankBudget-80);
+  const archive=aiArchiveText(kind,archiveBudget);
+  const bank=aiBankList(kind,bankBudget,archive.text+" "+instr);
+  const prompt=`${head}\nACERVO E METODOLOGIA DO COACH (${archive.count} texto(s) registrados; abaixo só os relevantes a ${kind}):${archive.text}\n\n${bank}`;
+  return {prompt:prompt.slice(0,AI_PROMPT_MAX),archiveCount:archive.count};
 }
 function checkinSummaryText(x,label){
   if(!x) return "";
@@ -864,7 +920,7 @@ async function api(req,res,url){
     if(!AI_CONFIGURED){ const e=aiNotConfiguredError();
       return send(res,e.status,{error:`${e.error} Acervo registrado até agora: ${archiveCount} texto(s).`,archiveCount}); }
     try{
-      const draft=await geminiGenerate([{text:prompt}],8192);
+      const draft=await geminiGenerate([{text:prompt}],4096);
       return send(res,200,{draft,kind,archiveCount,
         warning:"Rascunho gerado por IA a partir do seu acervo. Revise e edite antes de montar para o aluno — nada foi enviado automaticamente."});
     }catch(e){ return send(res,e.status||502,{error:e.message,archiveCount}); }

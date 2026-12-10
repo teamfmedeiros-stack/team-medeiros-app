@@ -623,7 +623,7 @@ async function aiView(c){
   const d=await api("/api/ai-archive");
   c.innerHTML=`<div class="card"><h3>IA / Acervo e metodologia</h3>
   <p class="muted">${d.aiConfigured
-    ? `Gemini conectado (${esc(d.aiModel||"gemini-2.5-flash-lite")}). A IA gera só um <b>rascunho</b> de treino/dieta a partir do seu acervo, para você revisar e editar — <b>nada é enviado ao aluno automaticamente</b>.`
+    ? `Gemini conectado (${esc(d.aiModel||"gemini-flash-latest")}). A IA gera só um <b>rascunho</b> de treino/dieta a partir do seu acervo, para você revisar e editar — <b>nada é enviado ao aluno automaticamente</b>.`
     : "IA ainda não conectada: crie uma chave no Google AI Studio e configure AI_PROVIDER=gemini e AI_API_KEY nas variáveis do Railway (nunca no chat nem no GitHub). Sem isso, nenhum dado sai do app."}</p></div>
   <div class="card"><h3>Gerar rascunho com IA</h3>
   <p class="muted">Rascunho no seu estilo, usando o acervo abaixo e só exercícios/alimentos dos bancos do app. Revise antes de montar para o aluno.</p>
@@ -634,7 +634,7 @@ async function aiView(c){
   <div id="draft-box" hidden><p class="muted" id="draft-warning"></p>
   <div class="draft-result" id="draft-result"></div>
   <div class="row"><button type="button" class="small" id="draft-copy">Copiar rascunho</button></div></div>
-  <p class="muted" id="draft-error"></p></div>
+  <p class="muted" id="draft-error"></p><button type="button" class="small" id="draft-retry" hidden>Tentar novamente</button></div>
   <div class="card"><h3>Importar acervo</h3>
   <p class="muted">Cole o texto grande do seu acervo/metodologia de uma vez (pode ser o modelo preenchido inteiro). Ele é salvo em itens, separados pelos títulos.</p>
   <form id="impf"><label>Texto do acervo</label><textarea name="content" rows="8" required placeholder="Cole aqui o acervo completo"></textarea>
@@ -659,14 +659,22 @@ async function aiView(c){
     catch{const ta=document.createElement("textarea");ta.value=lastDraft;document.body.appendChild(ta);ta.select();
       try{document.execCommand("copy");toast("Rascunho copiado");}catch{toast("Não consegui copiar; selecione o texto manualmente");}
       ta.remove();}};
-  $("#df2").onsubmit=async e=>{e.preventDefault();
+  const draftForm=$("#df2"),retryBtn=$("#draft-retry");
+  retryBtn.onclick=()=>draftForm.requestSubmit();
+  draftForm.onsubmit=async e=>{e.preventDefault();
     const btn=$("#draft-btn"),box=$("#draft-box"),out=$("#draft-result"),warn=$("#draft-warning"),errBox=$("#draft-error");
-    btn.disabled=true;btn.textContent="Gerando rascunho...";errBox.textContent="";
-    try{const r=await api("/api/ai-draft",{method:"POST",body:fd(e.target)});
+    const payload=fd(e.target);
+    btn.disabled=true;btn.textContent="Gerando rascunho...";errBox.textContent="";retryBtn.hidden=true;
+    const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),65000);
+    try{const r=await api("/api/ai-draft",{method:"POST",body:payload,signal:ctrl.signal});
       lastDraft=r.draft||"";warn.textContent=r.warning||"Rascunho para revisão do coach.";
       out.textContent=lastDraft||"Sem rascunho.";box.hidden=false;}
-    catch(err){box.hidden=true;errBox.textContent=err.message;}
-    btn.disabled=false;btn.textContent="Gerar rascunho com IA";};
+    catch(err){box.hidden=true;
+      errBox.textContent=(err?.name==="AbortError"||/load failed|failed to fetch|network/i.test(err?.message||""))
+        ? "A geração demorou ou a conexão falhou. Tente de novo."
+        : (err?.message||"Não consegui gerar o rascunho agora. Tente de novo.");
+      retryBtn.hidden=false;}
+    finally{clearTimeout(timer);btn.disabled=false;btn.textContent="Gerar rascunho com IA";}};
 }
 async function paymentsView(c,onlyDue){
   await loadStudents(); let items=(await api("/api/payments")).items;
