@@ -4,6 +4,16 @@ const money=v=>Number(v||0).toLocaleString("pt-BR",{style:"currency",currency:"B
 const fmtDate=v=>{const m=String(v||"").match(/^(\d{4})-(\d{2})-(\d{2})/);return m?`${m[3]}/${m[2]}/${m[1]}`:"-";};
 // Planos da consultoria e valores padrão (Felipe, 2026-12-10).
 const PLANS=[["Mensal",350],["Trimestral",800],["Semestral",1400],["Anual",2400]];
+const PLAN_MONTHS={Mensal:1,Trimestral:3,Semestral:6,Anual:12};
+const todayLocal=()=>{const d=new Date();return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;};
+// Soma meses tratando fim de mês: 31/01 + 1 mês = 28/02.
+function addMonthsStr(dateStr,months){
+  const m=String(dateStr||"").match(/^(\d{4})-(\d{2})-(\d{2})$/); if(!m||!months) return "";
+  let y=Number(m[1]),mo=Number(m[2]),day=Number(m[3]);
+  const total=(y*12+(mo-1))+months; y=Math.floor(total/12); mo=(total%12)+1;
+  day=Math.min(day,new Date(y,mo,0).getDate());
+  return `${y}-${String(mo).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+}
 function planOptions(current){
   const cur=String(current||"").trim();
   const match=PLANS.find(([n])=>n.toLowerCase()===cur.toLowerCase());
@@ -14,11 +24,17 @@ function planOptions(current){
   return html;
 }
 // Ao trocar o plano, o valor volta ao padrão dele; depois o coach pode
-// ajustar o valor manualmente (ex.: desconto) sem travar.
+// ajustar o valor manualmente (ex.: desconto) sem travar. Trocar plano ou
+// data de início recalcula o vencimento (início + duração do plano); o
+// vencimento continua editável manualmente depois.
 function bindPlan(form){
   const sel=form?.querySelector('[name="plan"]'), val=form?.querySelector('[name="plan_value"]');
+  const start=form?.querySelector('[name="plan_start"]'), due=form?.querySelector('[name="due_date"]');
   if(!sel||!val) return;
-  sel.onchange=()=>{ const p=PLANS.find(([n])=>n===sel.value); if(p) val.value=p[1]; };
+  const recalcDue=()=>{ const months=PLAN_MONTHS[sel.value];
+    if(months&&start?.value&&due) due.value=addMonthsStr(start.value,months); };
+  sel.onchange=()=>{ const p=PLANS.find(([n])=>n===sel.value); if(p) val.value=p[1]; recalcDue(); };
+  if(start) start.onchange=recalcDue;
 }
 const WEEKDAYS=[[1,"SEG"],[2,"TER"],[3,"QUA"],[4,"QUI"],[5,"SEX"],[6,"SÁB"],[7,"DOM"]];
 const parseWeekdays=v=>{try{const a=Array.isArray(v)?v:JSON.parse(v||"[]");return a.map(Number).filter(n=>n>=1&&n<=7);}catch{return[];}};
@@ -145,7 +161,7 @@ async function studentsView(c){
   await loadStudents();
   c.innerHTML=`<div class="card"><h3>Novo aluno</h3><form id="nf"><div class="grid2">
   <div><label>Nome</label><input name="name" required><label>Login do aluno</label><input name="username" required><label>Senha inicial</label><input name="password" required></div>
-  <div><label>Objetivo</label><input name="goal"><label>Plano</label><select name="plan">${planOptions("")}</select><label>Valor do plano (R$)</label><input name="plan_value" type="number" step="0.01" min="0"><label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date"></div></div>
+  <div><label>Objetivo</label><input name="goal"><label>Plano</label><select name="plan">${planOptions("")}</select><label>Valor do plano (R$)</label><input name="plan_value" type="number" step="0.01" min="0"><label>Data de início do plano</label><input name="plan_start" type="date" value="${todayLocal()}"><label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date"></div></div>
   <label>Telefone/WhatsApp</label><input name="phone"><label>E-mail</label><input name="email"><label>Observações</label><textarea name="notes"></textarea>
   <button>Cadastrar aluno</button></form></div>
   <div class="card"><h3>Alunos</h3>${STUDENTS.length?`<table><tr><th>Nome</th><th>Login</th><th>Plano</th><th>Vencimento</th><th>Status</th><th></th></tr>
@@ -161,10 +177,11 @@ async function studentDetail(c,id){
   c.innerHTML=`<div class="card"><h3>Ficha — ${esc(s.name)}</h3>
   <p class="muted">Dados · Plano e financeiro · Dieta · Treino · Histórico da dieta · Check-ins</p>
   ${d.metrics?.checkinOverdueDays>0?`<p><span class="alert-badge">Em atraso há ${d.metrics.checkinOverdueDays} dia(s) no check-in</span></p>`:""}
-  <p class="muted">Plano: <b>${esc(s.plan||"-")}${s.plan_value?` — ${money(s.plan_value)}`:""}</b> · Vencimento: <b>${fmtDate(s.due_date)}</b></p>
+  <p class="muted">Plano: <b>${esc(s.plan||"-")}${s.plan_value?` — ${money(s.plan_value)}`:""}</b>${s.plan_start?` · Início: <b>${fmtDate(s.plan_start)}</b>`:""} · Vencimento: <b>${fmtDate(s.due_date)}</b></p>
   <form id="ef"><div class="grid2"><div><label>Nome</label><input name="name" value="${esc(s.name)}"><label>Login</label><input name="username" value="${esc(s.username)}">
   <label>Nova senha (opcional)</label><input name="password"><label>Objetivo</label><input name="goal" value="${esc(s.goal)}"></div>
   <div><label>Plano</label><select name="plan">${planOptions(s.plan)}</select><label>Valor</label><input name="plan_value" type="number" step="0.01" min="0" value="${s.plan_value}">
+  <label>Data de início do plano</label><input name="plan_start" type="date" value="${esc(s.plan_start||"")}">
   <label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date" value="${esc(s.due_date||"")}"><label>Status</label>
   <select name="status"><option ${s.status==="ativo"?"selected":""}>ativo</option><option ${s.status==="inativo"?"selected":""}>inativo</option></select></div></div>
   <input type="hidden" name="phone" value="${esc(s.phone)}"><input type="hidden" name="email" value="${esc(s.email)}"><input type="hidden" name="notes" value="${esc(s.notes)}">
@@ -567,9 +584,9 @@ async function studentView(section){
         </div>`;
         const render=()=>{
           const dayWorkouts=hasDays?d.workouts.filter(w=>parseWeekdays(w.weekdays).includes(selected)):d.workouts;
-          c.innerHTML=`<div class="card"><h3>Divisão da semana</h3>${weekBarHtml(d.workouts,selected,true)}
+          c.innerHTML=`<div class="card student-clean"><h3>Divisão da semana</h3>${weekBarHtml(d.workouts,selected,true)}
           ${hasDays?"":'<p class="muted">Seu treino ainda não tem dias da semana definidos pelo coach.</p>'}</div>
-          ${dayWorkouts.length?dayWorkouts.map(w=>`<div class="card"><h3>${esc(w.title)} <span class="muted">${esc(w.day_label)}</span></h3>
+          ${dayWorkouts.length?dayWorkouts.map(w=>`<div class="card student-clean"><h3>${esc(w.title)} <span class="muted">${esc(w.day_label)}</span></h3>
             ${w.notes?`<p class="muted">${esc(w.notes)}</p>`:""}${w.exercises.map(exerciseCard).join("")}</div>`).join("")
             +`<button id="savelogs">Salvar anotações do treino</button>`
             :`<div class="card"><h3>Descanso</h3><p class="muted">Nenhum treino neste dia.</p></div>`}`;
@@ -586,7 +603,7 @@ async function studentView(section){
       const mealTitle=(m,i)=>{const mm=String(m.name||"").match(/(\d+)\s*$/);return mm?`REF ${mm[1]}`:esc(m.name||`REF ${i+1}`);};
       const optionTotals=o=>{const t={kcal:0,protein:0,carbs:0,fat:0};
         for(const i of o.items)for(const k in t)t[k]+=Number(i[k]||0);return t;};
-      c.innerHTML=d.diets.length?d.diets.map(x=>`<div class="card"><h3>${esc(x.title)} <span class="muted">${esc(x.day_type)} · v${x.version}</span></h3>
+      c.innerHTML=d.diets.length?d.diets.map(x=>`<div class="card student-clean"><h3>${esc(x.title)} <span class="muted">${esc(x.day_type)} · v${x.version}</span></h3>
       <p><b>Meta:</b> ${x.goal_kcal} kcal · P ${x.goal_protein}g · C ${x.goal_carbs}g · G ${x.goal_fat}g<br>
       <b>Atual:</b> ${Math.round(x.totals.kcal)} kcal · P ${Math.round(x.totals.protein)}g · C ${Math.round(x.totals.carbs)}g · G ${Math.round(x.totals.fat)}g · Fibra ${Math.round(x.totals.fiber||0)}g · Sódio ${Math.round(x.totals.sodium||0)}mg</p>
       ${x.meals.map((m,mi)=>m.options.map(o=>{const t=optionTotals(o);return `<div class="mealcard">

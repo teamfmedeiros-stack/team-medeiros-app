@@ -53,6 +53,8 @@ addColumn("diet_items","fiber","REAL DEFAULT 0");
 addColumn("diet_items","sodium","REAL DEFAULT 0");
 addColumn("students","due_day","INTEGER DEFAULT 10");
 addColumn("students","due_date","TEXT");
+addColumn("students","plan_start","TEXT");
+addColumn("payments","origin","TEXT DEFAULT ''");
 addColumn("workouts","weekdays","TEXT DEFAULT '[]'");
 addColumn("diet_meals","meal_time","TEXT DEFAULT ''");
 // Vencimento: converte o antigo dia (due_day) para data completa no mês/ano
@@ -124,6 +126,20 @@ function dueDateValue(b){
 }
 // Planos da consultoria e valores padrão (informados por Felipe em 2026-12-10).
 const PLAN_VALUES={Mensal:350,Trimestral:800,Semestral:1400,Anual:2400};
+const PLAN_MONTHS={Mensal:1,Trimestral:3,Semestral:6,Anual:12};
+function todayStr(){
+  try{ return new Intl.DateTimeFormat("en-CA",{timeZone:"America/Sao_Paulo",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()); }
+  catch{ return new Date().toISOString().slice(0,10); }
+}
+// Soma meses tratando fim de mês: 31/01 + 1 mês = 28/02 (ou 29/02 bissexto).
+function addMonths(dateStr,months){
+  const d=validDate(dateStr); if(!d||!months) return null;
+  let [y,mo,day]=d.split("-").map(Number);
+  const total=(y*12+(mo-1))+months; y=Math.floor(total/12); mo=(total%12)+1;
+  const last=new Date(Date.UTC(y,mo,0)).getUTCDate();
+  day=Math.min(day,last);
+  return `${y}-${String(mo).padStart(2,"0")}-${String(day).padStart(2,"0")}`;
+}
 // Se o plano for um dos padrões e o valor vier vazio/zero, preenche o valor
 // padrão; valor manual informado (ex.: desconto) nunca é sobrescrito.
 // Plano antigo em texto livre é preservado como está.
@@ -133,6 +149,45 @@ function planFields(b){
   let value=num(b?.plan_value);
   if(!value&&canonical) value=PLAN_VALUES[canonical];
   return {plan:canonical||raw,value};
+}
+// Resolve plano/valor/início/vencimento do aluno. No cadastro, início padrão
+// é hoje; na edição de aluno antigo sem início, não inventa data (mantém o
+// que houver). Vencimento informado é respeitado (a UI recalcula ao trocar
+// plano/início); sem vencimento, calcula início + duração do plano.
+function studentPlanFields(b,existing=null,isCreate=false){
+  const pf=planFields(b);
+  let start=validDate(b?.plan_start)||validDate(existing?.plan_start)||null;
+  if(!start&&isCreate) start=todayStr();
+  let due=dueDateValue(b);
+  if(!due&&start&&PLAN_MONTHS[pf.plan]) due=addMonths(start,PLAN_MONTHS[pf.plan]);
+  if(!due) due=validDate(existing?.due_date)||null;
+  return {...pf,start,due};
+}
+// Financeiro automático do plano: ao cadastrar, o aluno já pagou — entra um
+// lançamento RECEBIDO (soma no faturamento do mês) e um PENDENTE de
+// renovação no vencimento (aparece em Vencimentos). Editar o aluno só
+// atualiza o pendente automático; o recebido histórico nunca muda e nada é
+// duplicado. Lançamentos automáticos são marcados em payments.origin.
+function syncPlanPayments(studentId,name,pf,isCreate){
+  const planLabel=pf.plan?`Plano ${pf.plan}`:"Plano";
+  if(!(pf.value>0)){
+    db.prepare("DELETE FROM payments WHERE student_id=? AND origin='auto_plan_renewal' AND status!='pago'").run(studentId);
+    return;
+  }
+  if(isCreate){
+    const paidDate=pf.start||todayStr();
+    db.prepare("INSERT INTO payments(student_id,description,amount,due_date,paid_date,status,origin) VALUES(?,?,?,?,?,'pago','auto_plan_received')")
+      .run(studentId,`${planLabel} — ${name}`,pf.value,paidDate,paidDate);
+  }
+  const pending=db.prepare("SELECT id FROM payments WHERE student_id=? AND origin='auto_plan_renewal' AND status!='pago' ORDER BY id DESC LIMIT 1").get(studentId);
+  if(pending){
+    db.prepare("UPDATE payments SET description=?,amount=?,due_date=? WHERE id=?")
+      .run(`Renovação ${planLabel.toLowerCase()} — ${name}`,pf.value,pf.due,pending.id);
+  }else if(isCreate||!db.prepare("SELECT id FROM payments WHERE student_id=? AND origin='auto_plan_renewal'").get(studentId)){
+    // Cadastro novo, ou aluno antigo que ainda não tinha renovação automática.
+    db.prepare("INSERT INTO payments(student_id,description,amount,due_date,paid_date,status,origin) VALUES(?,?,?,?,NULL,'pendente','auto_plan_renewal')")
+      .run(studentId,`Renovação ${planLabel.toLowerCase()} — ${name}`,pf.value,pf.due);
+  }
 }
 function weekdaysValue(v){
   let arr=[]; try{ arr=Array.isArray(v)?v:JSON.parse(v||"[]"); }catch{ arr=String(v||"").split(","); }
@@ -201,7 +256,21 @@ function volumeByGroup(studentId){
   }
   return [...byGroup.values()].sort((a,b)=>b.total-a.total);
 }
-function workoutFull(w){ return {...w,exercises:db.prepare("SELECT * FROM workout_exercises WHERE workout_id=? ORDER BY sort,id").all(w.id)}; }
+const normName=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim().replace(/\s+/g," ");
+function workoutFull(w){
+  const exercises=db.prepare("SELECT * FROM workout_exercises WHERE workout_id=? ORDER BY sort,id").all(w.id);
+  // Fallback de vídeo: exercício prescrito sem link gravado busca o vídeo
+  // salvo no banco de exercícios pelo nome (sem acento/caixa), para o botão
+  // "Ver vídeo da execução" aparecer também nos treinos já montados.
+  if(exercises.some(e=>!String(e.video_url||"").trim())){
+    const byName=new Map();
+    for(const r of db.prepare("SELECT name,video_url FROM exercise_library WHERE TRIM(COALESCE(video_url,''))<>''").all())
+      byName.set(normName(r.name),r.video_url);
+    for(const e of exercises)
+      if(!String(e.video_url||"").trim()) e.video_url=byName.get(normName(e.exercise_name))||"";
+  }
+  return {...w,exercises};
+}
 function dietFull(d){
   const meals=db.prepare("SELECT * FROM diet_meals WHERE diet_id=? ORDER BY sort,id").all(d.id).map(m=>({...m,
     options:db.prepare("SELECT * FROM diet_options WHERE meal_id=? ORDER BY sort,id").all(m.id).map(o=>({...o,
@@ -405,7 +474,7 @@ async function api(req,res,url){
 
   // ----- Aluno -----
   if(p==="/api/student/area"&&method==="GET"){ const a=needStudent(); if(!a) return;
-    const student=db.prepare("SELECT id,name,username,goal,plan,plan_value,due_day,due_date FROM students WHERE id=?").get(a.userId);
+    const student=db.prepare("SELECT id,name,username,goal,plan,plan_value,due_day,due_date,plan_start FROM students WHERE id=?").get(a.userId);
     return send(res,200,{student,
       workouts:db.prepare("SELECT * FROM workouts WHERE student_id=? AND published=1 ORDER BY id DESC").all(a.userId).map(workoutFull),
       diets:db.prepare("SELECT * FROM diets WHERE student_id=? AND published=1 ORDER BY id DESC").all(a.userId).map(dietFull),
@@ -479,32 +548,38 @@ async function api(req,res,url){
       pendingCheckins:one("SELECT COUNT(*) n FROM checkins WHERE feedback=''"),
       pendingPayments:one("SELECT COUNT(*) n FROM payments WHERE status!='pago'"),
       overduePayments:one("SELECT COUNT(*) n FROM payments WHERE status!='pago' AND due_date<date('now')"),
-      receivedMonth:db.prepare("SELECT COALESCE(SUM(amount),0) n FROM payments WHERE status='pago' AND strftime('%Y-%m',paid_date)=strftime('%Y-%m','now')").get().n,
+      receivedMonth:db.prepare("SELECT COALESCE(SUM(amount),0) n FROM payments WHERE status='pago' AND strftime('%Y-%m',COALESCE(paid_date,due_date))=?").get(todayStr().slice(0,7)).n,
       foods:one("SELECT COUNT(*) n FROM foods"), exercises:one("SELECT COUNT(*) n FROM exercise_library"),
       unreadMessages:one("SELECT COUNT(*) n FROM messages WHERE sender='student' AND read_at IS NULL"),
       ranking:ranking().slice(0,5)});
   }
   if(p==="/api/students"&&method==="GET"){ if(!needCoach()) return;
-    return send(res,200,{students:db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,status,notes,created_at FROM students ORDER BY name").all()}); }
+    return send(res,200,{students:db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,status,notes,created_at FROM students ORDER BY name").all()}); }
   if(p==="/api/students"&&method==="POST"){ if(!needCoach()) return; const b=await body(req);
     if(!b.name||!b.username||String(b.password||"").length<6) return send(res,400,{error:"Nome, login e senha (mín. 6) são obrigatórios"});
     const {salt,hash}=hashPassword(b.password);
-    try{ const due=dueDateValue(b), pf=planFields(b);
-      const id=db.prepare("INSERT INTO students(name,username,pass_hash,salt,phone,email,goal,plan,plan_value,due_day,due_date,status,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(str(b.name),str(b.username).trim().toLowerCase(),hash,salt,str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,due?Number(due.slice(8,10)):Math.round(num(b.due_day,10)),due,str(b.status,"ativo"),str(b.notes)).lastInsertRowid;
+    try{ const pf=studentPlanFields(b,null,true);
+      const id=db.prepare("INSERT INTO students(name,username,pass_hash,salt,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,status,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(str(b.name),str(b.username).trim().toLowerCase(),hash,salt,str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,pf.due?Number(pf.due.slice(8,10)):Math.round(num(b.due_day,10)),pf.due,pf.start,str(b.status,"ativo"),str(b.notes)).lastInsertRowid;
+      syncPlanPayments(id,str(b.name),pf,true);
       return send(res,201,{ok:true,id}); }catch(e){ return send(res,409,{error:"Login já existe"}); } }
   if((m=p.match(/^\/api\/students\/(\d+)$/))&&(method==="PUT"||method==="DELETE")){ if(!needCoach()) return; const id=Number(m[1]);
     if(method==="DELETE"){ deletePhotoFiles(db.prepare("SELECT filename FROM checkin_photos WHERE student_id=?").all(id));
       db.prepare("DELETE FROM students WHERE id=?").run(id); return send(res,200,{ok:true}); }
     const b=await body(req);
-    const due=dueDateValue(b), pf=planFields(b);
-    db.prepare("UPDATE students SET name=?,username=?,phone=?,email=?,goal=?,plan=?,plan_value=?,due_day=?,due_date=?,status=?,notes=? WHERE id=?")
-      .run(str(b.name),str(b.username).trim().toLowerCase(),str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,due?Number(due.slice(8,10)):Math.round(num(b.due_day,10)),due,str(b.status,"ativo"),str(b.notes),id);
-    if(b.password){ if(String(b.password).length<6) return send(res,400,{error:"Senha mínima de 6 caracteres"});
-      const {salt,hash}=hashPassword(b.password); db.prepare("UPDATE students SET pass_hash=?,salt=? WHERE id=?").run(hash,salt,id); }
+    const existing=db.prepare("SELECT * FROM students WHERE id=?").get(id);
+    if(!existing) return send(res,404,{error:"Aluno não encontrado"});
+    if(b.password&&String(b.password).length<6) return send(res,400,{error:"Senha mínima de 6 caracteres"});
+    const pf=studentPlanFields(b,existing,false);
+    try{
+    db.prepare("UPDATE students SET name=?,username=?,phone=?,email=?,goal=?,plan=?,plan_value=?,due_day=?,due_date=?,plan_start=?,status=?,notes=? WHERE id=?")
+      .run(str(b.name),str(b.username).trim().toLowerCase(),str(b.phone),str(b.email),str(b.goal),pf.plan,pf.value,pf.due?Number(pf.due.slice(8,10)):Math.round(num(b.due_day,10)),pf.due,pf.start,str(b.status,"ativo"),str(b.notes),id);
+    }catch(e){ return send(res,409,{error:"Login já existe"}); }
+    syncPlanPayments(id,str(b.name),pf,false);
+    if(b.password){ const {salt,hash}=hashPassword(b.password); db.prepare("UPDATE students SET pass_hash=?,salt=? WHERE id=?").run(hash,salt,id); }
     return send(res,200,{ok:true}); }
   if((m=p.match(/^\/api\/students\/(\d+)\/full$/))&&method==="GET"){ if(!needCoach()) return; const id=Number(m[1]);
-    const student=db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,status,notes FROM students WHERE id=?").get(id);
+    const student=db.prepare("SELECT id,name,username,phone,email,goal,plan,plan_value,due_day,due_date,plan_start,status,notes FROM students WHERE id=?").get(id);
     if(!student) return send(res,404,{error:"Aluno não encontrado"});
     return send(res,200,{student,aiConfigured:AI_CONFIGURED,
       workouts:db.prepare("SELECT * FROM workouts WHERE student_id=? ORDER BY id DESC").all(id).map(workoutFull),
