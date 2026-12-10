@@ -30,13 +30,13 @@ function shell(title,items,active,content){
   document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>ME.role==="coach"?coachView(b.dataset.nav):studentView(b.dataset.nav));
   $("#out").onclick=logout;
 }
-const COACH_NAV=[["dashboard","Métricas"],["students","Alunos"],["workouts","Treinos"],["diets","Dietas"],["checkins","Check-ins"],["ranking","Ranking"],["payments","Financeiro"],["due","Vencimentos"],["obligations","Obrigações"],["settings","Ajustes"]];
+const COACH_NAV=[["dashboard","Métricas"],["students","Alunos"],["workouts","Treinos"],["diets","Dietas"],["checkins","Check-ins"],["messages","Mensagens"],["ranking","Ranking"],["payments","Financeiro"],["due","Vencimentos"],["obligations","Obrigações"],["ai","IA / Acervo"],["settings","Ajustes"]];
 async function coachView(section){
   shell(COACH_NAV.find(n=>n[0]===section)?.[1]||"Gestão",COACH_NAV,section);
   const c=$("#content");
   try{
     if(section==="dashboard"){const d=await api("/api/dashboard");
-      c.innerHTML=`<div class="grid">${[["Alunos ativos",d.students],["Check-ins sem feedback",d.pendingCheckins],["Pagamentos pendentes",d.pendingPayments],["Vencidos",d.overduePayments],["Recebido no mês",money(d.receivedMonth)],["Alimentos no banco",d.foods],["Exercícios no banco",d.exercises]].map(([l,v])=>`<div class="card"><div class="muted">${l}</div><h2>${v}</h2></div>`).join("")}</div>
+      c.innerHTML=`<div class="grid">${[["Alunos ativos",d.students],["Check-ins sem feedback",d.pendingCheckins],["Pagamentos pendentes",d.pendingPayments],["Vencidos",d.overduePayments],["Recebido no mês",money(d.receivedMonth)],["Mensagens não lidas",d.unreadMessages||0],["Alimentos no banco",d.foods],["Exercícios no banco",d.exercises]].map(([l,v])=>`<div class="card"><div class="muted">${l}</div><h2>${v}</h2></div>`).join("")}</div>
       <div class="card"><h3>Ranking (top 5)</h3>${rankingTable(d.ranking)}</div>`;}
     else if(section==="students") await studentsView(c);
     else if(section==="workouts") await builderView(c,"workout");
@@ -46,9 +46,11 @@ async function coachView(section){
       ${aiAreaHtml(x,d.aiConfigured)}
       <form data-fb="${x.id}"><label>Feedback</label><textarea name="feedback">${esc(x.feedback)}</textarea><button class="small">Salvar feedback</button></form></div>`).join(""):"<p>Nenhum check-in ainda.</p>";
       c.querySelectorAll("[data-fb]").forEach(f=>f.onsubmit=async e=>{e.preventDefault();await api(`/api/checkins/${f.dataset.fb}/feedback`,{method:"PUT",body:fd(f)});toast("Feedback salvo");});}
+    else if(section==="messages") await coachMessagesView(c);
     else if(section==="ranking"){const d=await api("/api/ranking");c.innerHTML=`<div class="card">${rankingTable(d.ranking)}</div>`;}
     else if(section==="payments"||section==="due") await paymentsView(c,section==="due");
     else if(section==="obligations") await obligationsView(c);
+    else if(section==="ai") await aiView(c);
     else if(section==="settings"){const d=await api("/api/settings");const s=d.settings;
       c.innerHTML=`<div class="card"><form id="sf"><h3>Ajustes da dieta</h3><textarea name="diet_adjustments" rows="4">${esc(s.diet_adjustments)}</textarea>
       <h3>Ajustes do check-in</h3><textarea name="checkin_adjustments" rows="4">${esc(s.checkin_adjustments)}</textarea>
@@ -116,9 +118,11 @@ async function studentDetail(c,id){
   <select name="status"><option ${s.status==="ativo"?"selected":""}>ativo</option><option ${s.status==="inativo"?"selected":""}>inativo</option></select></div></div>
   <input type="hidden" name="phone" value="${esc(s.phone)}"><input type="hidden" name="email" value="${esc(s.email)}"><input type="hidden" name="notes" value="${esc(s.notes)}">
   <button class="small">Salvar ficha</button></form>
-  <h4>Treinos</h4>${d.workouts.map(w=>`<p><b>${esc(w.title)}</b> ${esc(w.day_label)} — ${w.exercises.length} exercícios</p>`).join("")||"<p class='muted'>Nenhum.</p>"}
-  <h4>Dietas / histórico</h4>${d.diets.map(x=>`<p><b>${esc(x.title)}</b> ${esc(x.day_type)} v${x.version} — ${x.totals.kcal} kcal · P ${x.totals.protein}g · C ${x.totals.carbs}g · G ${x.totals.fat}g</p>`).join("")||"<p class='muted'>Nenhuma.</p>"}
-  <h4>Volume load evolutivo</h4>${volumeChart(d.volumeSeries)}
+  <h4>Treinos</h4>${d.workouts.map(w=>`<p><b>${esc(w.title)}</b> ${esc(w.day_label)} — ${w.exercises.length} exercícios</p>
+  <ul>${w.exercises.map(e=>`<li>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>${e.method?` · <b>Método:</b> ${esc(e.method)}`:""}${e.notes?` · <b>Obs.:</b> ${esc(e.notes)}`:""}${e.video_url?` · <a href="${esc(e.video_url)}" target="_blank" rel="noopener">vídeo</a>`:""}</li>`).join("")}</ul>`).join("")||"<p class='muted'>Nenhum.</p>"}
+  <h4>Dietas / histórico</h4>${d.diets.map(x=>`<p><b>${esc(x.title)}</b> ${esc(x.day_type)} v${x.version} — ${x.totals.kcal} kcal · P ${x.totals.protein}g · C ${x.totals.carbs}g · G ${x.totals.fat}g · Fibra ${x.totals.fiber||0}g · Sódio ${Math.round(x.totals.sodium||0)}mg</p>
+  ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}`).join("")||"<p class='muted'>Nenhuma.</p>"}
+  <h4>Volume load evolutivo</h4>${volumeChart(d.volumeSeries)}${volumeByGroupHtml(d.volumeByGroup)}
   <h4>Check-ins</h4>${d.checkins.map(x=>`<div>${checkinHtml(x)}${aiAreaHtml(x,d.aiConfigured)}</div>`).join("")||"<p class='muted'>Nenhum.</p>"}
   <h4>Financeiro</h4>${d.payments.map(p=>`<p>${esc(p.description)} — ${money(p.amount)} · vence ${esc(p.due_date||"-")} · ${esc(p.status)}</p>`).join("")||"<p class='muted'>Nenhum lançamento.</p>"}</div>`;
   $("#ef").onsubmit=async e=>{e.preventDefault();try{await api(`/api/students/${id}`,{method:"PUT",body:fd(e.target)});toast("Ficha salva");}catch(err){toast(err.message);}};
@@ -133,6 +137,11 @@ function volumeChart(series){
   <p class="muted">${series.map(x=>`${x.date}: ${Math.round(x.volume)} kg`).join(" · ")}</p>`;
 }
 
+function volumeByGroupHtml(groups){
+  if(!groups?.length) return "";
+  return `<h4>Volume load por grupamento muscular</h4><div class="grid">${groups.map(g=>`<div class="phase"><b>${esc(g.muscle_group)}</b>
+  <p class="muted">Total: ${Math.round(g.total)} kg</p>${volumeChart(g.series)}</div>`).join("")}</div>`;
+}
 // Seletor próprio do banco (exercícios/alimentos): o <datalist> não abre direito
 // no Safari do iPhone, então usamos um dropdown customizado com delegação de
 // eventos — funciona também para linhas adicionadas depois (+ Exercício etc.).
@@ -159,7 +168,7 @@ function renderPicker(){
   const all=q?src.filter(i=>normTxt(i.name).includes(q)||normTxt(i.muscle_group||"").includes(q)):src;
   pickerItems=all.slice(0,80);pickerActive=pickerItems.length?0:-1;
   el.innerHTML=pickerItems.length
-    ?pickerItems.map((i,idx)=>`<button type="button" class="bankitem${idx===pickerActive?" active":""}" data-idx="${idx}"><span>${esc(i.name)}</span><small>${pickerKind==="ex"?esc(i.muscle_group||""):`${i.kcal} kcal/100g`}</small></button>`).join("")
+    ?pickerItems.map((i,idx)=>`<button type="button" class="bankitem${idx===pickerActive?" active":""}" data-idx="${idx}"><span>${esc(i.name)}</span><small>${pickerKind==="ex"?esc(i.muscle_group||""):`${i.kcal??"-"} kcal/100g${i.fiber!=null?` · fibra ${i.fiber}g`:""}`}</small></button>`).join("")
       +(all.length>pickerItems.length?`<div class="bankmore">Mostrando ${pickerItems.length} de ${all.length} — digite para filtrar</div>`:"")
     :`<div class="bankmore">Nenhum item no banco com esse nome — pode digitar livremente.</div>`;
   el.hidden=false;positionPicker();
@@ -224,6 +233,8 @@ async function builderView(c,kind){
     const row=()=>{const d=document.createElement("div");d.className="card exrow";
       d.innerHTML=`<label>Exercício (toque para escolher no banco)</label><input class="exname" autocomplete="off" placeholder="Toque para ver os exercícios do banco" required>
       <div class="grid2"><div><label>Grupamento</label><input class="exgroup"></div><div><label>Vídeo (link YouTube)</label><input class="exvideo" placeholder="https://youtube.com/..."></div></div>
+      <div class="grid2"><div><label>Método</label><input class="exmethod" placeholder="Ex.: drop-set, rest-pause, bi-set"></div>
+      <div><label>Observações</label><input class="exnotes" placeholder="Ex.: cadência 3-1-2, amplitude completa"></div></div>
       ${[["warmup","Aquecimento"],["prep","Preparo"],["work","Trabalho"]].map(([k,l])=>`<div class="phase"><b>${l}</b><div class="grid">
       <div><label>Séries</label><input type="number" class="${k}_sets" value="${k==="work"?4:2}"></div>
       <div><label>Reps</label><input class="${k}_reps" value="${k==="warmup"?"15":k==="prep"?"8":"8-10"}"></div>
@@ -234,7 +245,7 @@ async function builderView(c,kind){
       d.querySelector(".danger").onclick=()=>d.remove(); $("#exrows").appendChild(d);};
     row(); $("#addex").onclick=row;
     $("#wf").onsubmit=async e=>{e.preventDefault();const b=fd(e.target);
-      b.exercises=[...document.querySelectorAll(".exrow")].map(d=>{const o={exercise_name:d.querySelector(".exname").value,muscle_group:d.querySelector(".exgroup").value,video_url:d.querySelector(".exvideo").value};
+      b.exercises=[...document.querySelectorAll(".exrow")].map(d=>{const o={exercise_name:d.querySelector(".exname").value,muscle_group:d.querySelector(".exgroup").value,video_url:d.querySelector(".exvideo").value,method:d.querySelector(".exmethod").value,notes:d.querySelector(".exnotes").value};
         for(const k of ["warmup","prep","work"])for(const f of ["sets","reps","rest","load"])o[`${k}_${f}`]=d.querySelector(`.${k}_${f}`).value;return o;});
       await api("/api/workouts",{method:"POST",body:b});toast("Treino salvo e enviado");coachView("workouts");};
   } else {
@@ -245,14 +256,15 @@ async function builderView(c,kind){
     <div><label>Divisão / tipo de dia</label><input name="day_type" placeholder="Ex.: inferiores / superiores / descanso"></div></div>
     <div class="grid">${[["goal_kcal","Meta kcal"],["goal_protein","Proteína g"],["goal_carbs","Carboidrato g"],["goal_fat","Gordura g"]].map(([n,l])=>`<div><label>${l}</label><input name="${n}" type="number" step="0.1" value="0"></div>`).join("")}</div>
     <div id="meals"></div>
-    <label>Suplementação</label><textarea name="supplementation"></textarea><label>Cardio</label><textarea name="cardio"></textarea>
+    <label>Suplementação essencial</label><textarea name="supplementation"></textarea><label>Cardio</label><textarea name="cardio"></textarea>
     <label>Protocolo</label><textarea name="protocol"></textarea><label>Peptídeos</label><textarea name="peptides"></textarea>
+    <label>Observações</label><textarea name="notes" placeholder="Observações finais da dieta"></textarea>
     <div class="row"><button type="button" class="ghost" id="addmeal">+ Refeição</button><button>Salvar versão e enviar ao aluno</button></div>
     <p class="muted">Macros atuais (1ª opção de cada refeição): <b id="macros">0 kcal</b></p></form></div>`;
     const itemRow=()=>`<div class="row itemrow"><input class="fname" autocomplete="off" placeholder="Alimento — toque para ver o banco (TACO)" style="flex:2">
       <input class="fgrams" type="number" value="100" title="gramas/ml" style="flex:1"><input class="fhouse" placeholder="Medida caseira" style="flex:1"></div>`;
     const meal=()=>{const d=document.createElement("div");d.className="card meal";
-      d.innerHTML=`<label>Refeição</label><input class="mname" value="Refeição"><div class="options">
+      d.innerHTML=`<label>Refeição</label><input class="mname" value="Refeição ${document.querySelectorAll(".meal").length+1}"><div class="options">
       <div class="option"><label>Opção</label><input class="oname" value="Opção 1"><div class="items">${itemRow()}</div>
       <button type="button" class="small ghost additem">+ Alimento</button></div></div>
       <div class="row"><button type="button" class="small ghost addopt">+ Opção</button>
@@ -266,16 +278,18 @@ async function builderView(c,kind){
       d.querySelector(".dupopt").onclick=()=>{const first=d.querySelector(".option");const clone=first.cloneNode(true);
         clone.querySelectorAll("input").forEach((inp,i)=>inp.value=first.querySelectorAll("input")[i].value);
         d.querySelector(".options").appendChild(clone);wire(d);calc();};
-      d.querySelector(".delmeal").onclick=()=>{d.remove();calc();};
+      d.querySelector(".delmeal").onclick=()=>{d.remove();
+        document.querySelectorAll(".meal .mname").forEach((inp,i)=>{if(/^Refeição \d+$/.test(inp.value))inp.value=`Refeição ${i+1}`;});
+        calc();};
       $("#meals").appendChild(d);};
     const collect=()=>[...document.querySelectorAll(".meal")].map(m=>({name:m.querySelector(".mname").value,
       options:[...m.querySelectorAll(".option")].map(o=>({name:o.querySelector(".oname").value,
         items:[...o.querySelectorAll(".itemrow")].map(r=>{const name=r.querySelector(".fname").value,grams=Number(r.querySelector(".fgrams").value||0);
-          const f=FOODS.find(x=>x.name===name)||{kcal:0,protein:0,carbs:0,fat:0},k=grams/100;
-          return {food_name:name,grams,household:r.querySelector(".fhouse").value,kcal:+(f.kcal*k).toFixed(1),protein:+(f.protein*k).toFixed(1),carbs:+(f.carbs*k).toFixed(1),fat:+(f.fat*k).toFixed(1)};})
+          const f=FOODS.find(x=>x.name===name)||{kcal:0,protein:0,carbs:0,fat:0,fiber:0,sodium:0},k=grams/100;
+          return {food_name:name,grams,household:r.querySelector(".fhouse").value,kcal:+((f.kcal||0)*k).toFixed(1),protein:+((f.protein||0)*k).toFixed(1),carbs:+((f.carbs||0)*k).toFixed(1),fat:+((f.fat||0)*k).toFixed(1),fiber:+((f.fiber||0)*k).toFixed(1),sodium:+((f.sodium||0)*k).toFixed(1)};})
           .filter(i=>i.food_name)}))}));
-    const calc=()=>{let t={kcal:0,protein:0,carbs:0,fat:0};for(const m of collect()){const o=m.options[0];if(o)for(const i of o.items)for(const k in t)t[k]+=i[k];}
-      const el=$("#macros");if(el)el.textContent=`${Math.round(t.kcal)} kcal · P ${t.protein.toFixed(0)}g · C ${t.carbs.toFixed(0)}g · G ${t.fat.toFixed(0)}g`;};
+    const calc=()=>{let t={kcal:0,protein:0,carbs:0,fat:0,fiber:0,sodium:0};for(const m of collect()){const o=m.options[0];if(o)for(const i of o.items)for(const k in t)t[k]+=i[k];}
+      const el=$("#macros");if(el)el.textContent=`${Math.round(t.kcal)} kcal · P ${t.protein.toFixed(0)}g · C ${t.carbs.toFixed(0)}g · G ${t.fat.toFixed(0)}g · Fibra ${t.fiber.toFixed(0)}g · Sódio ${Math.round(t.sodium)}mg`;};
     meal(); $("#addmeal").onclick=meal;
     $("#df").onsubmit=async e=>{e.preventDefault();const b=fd(e.target);b.meals=collect();
       await api("/api/diets",{method:"POST",body:b});toast("Dieta salva e enviada");coachView("diets");};
@@ -288,7 +302,7 @@ async function bankView(c,kind){
   const render=()=>{c.innerHTML=`<div class="card"><h3>${isFood?"Banco de alimentos":"Banco de exercícios"}</h3>
     <p class="muted">${isFood?"Valores por 100g — fonte: Tabela TACO (NEPA/UNICAMP, 4ª ed., 2011). Confira e edite se precisar.":"Exercícios por grupamento, prontos para procurar e usar no treino."} ${items.length} itens.</p>
     <input id="q" placeholder="Buscar..."><div id="list">${items.slice(0,200).map(i=>isFood
-      ?`<p><b>${esc(i.name)}</b> — ${i.kcal} kcal · P ${i.protein}g · C ${i.carbs}g · G ${i.fat}g ${i.custom?'<span class="badge">meu</span>':""} <button class="small danger" data-del="${i.id}">Excluir</button></p>`
+      ?`<p><b>${esc(i.name)}</b> — ${i.kcal??"-"} kcal · P ${i.protein??"-"}g · C ${i.carbs??"-"}g · G ${i.fat??"-"}g · Fibra ${i.fiber??"-"}g · Sódio ${i.sodium??"-"}mg ${i.custom?'<span class="badge">meu</span>':""} <button class="small danger" data-del="${i.id}">Excluir</button></p>`
       :`<p><b>${esc(i.name)}</b> <span class="badge">${esc(i.muscle_group)}</span> ${i.video_url?`<a href="${esc(i.video_url)}" target="_blank" rel="noopener">vídeo</a>`:""} ${i.custom?'<span class="badge">meu</span>':""} <button class="small danger" data-del="${i.id}">Excluir</button></p>`).join("")}</div></div>
     <div class="card"><h3>Cadastrar meu ${isFood?"alimento":"exercício"}</h3><form id="nf">
     ${isFood?`<label>Nome</label><input name="name" required><div class="grid">
@@ -301,6 +315,36 @@ async function bankView(c,kind){
     c.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{await api(`/api/${isFood?"foods":"exercise-library"}/${b.dataset.del}`,{method:"DELETE"});items=await load("");render();});
     $("#nf").onsubmit=async e=>{e.preventDefault();try{await api(`/api/${isFood?"foods":"exercise-library"}`,{method:"POST",body:fd(e.target)});toast("Cadastrado");items=await load("");render();}catch(err){toast(err.message);}};};
   render();
+}
+async function aiView(c){
+  await loadStudents();
+  const d=await api("/api/ai-archive");
+  c.innerHTML=`<div class="card"><h3>IA / Acervo e metodologia</h3>
+  <p class="muted">${d.aiConfigured
+    ? "Provedor configurado nas variáveis do Railway, mas a geração de rascunho ainda não foi ativada nesta versão. Nenhum dado é enviado."
+    : "IA ainda não conectada: sem AI_PROVIDER e AI_API_KEY no Railway, nenhum dado sai do app. Recomendado quando ativar: Gemini 2.5 Flash-Lite no plano pago."}
+  Quando ativada, a IA gera só um <b>rascunho</b> de treino/dieta para revisão e edição do coach — nunca envia automaticamente ao aluno.</p></div>
+  <div class="card"><h3>Registrar acervo / metodologia</h3>
+  <p class="muted">Cole aqui treinos e dietas de referência e textos da sua metodologia. Ficam salvos no app para a IA usar como base quando for ativada.</p>
+  <form id="af"><label>Título</label><input name="title" required placeholder="Ex.: Treino de inferiores — modelo">
+  <label>Tipo</label><select name="kind"><option value="treino">Treino de referência</option>
+  <option value="dieta">Dieta de referência</option><option value="metodologia">Metodologia</option></select>
+  <label>Texto</label><textarea name="content" rows="10" required placeholder="Cole o texto completo aqui"></textarea>
+  <button>Salvar no acervo</button></form></div>
+  <div class="card"><h3>Acervo registrado (${d.items.length})</h3>
+  ${d.items.length?d.items.map(i=>`<div class="phase"><b>${esc(i.title)}</b> <span class="badge">${esc(i.kind)}</span>
+  <p class="muted">${esc(i.content.slice(0,300))}${i.content.length>300?"…":""}</p>
+  <button type="button" class="small danger" data-aidel="${i.id}">Excluir</button></div>`).join(""):"<p class='muted'>Nenhum texto registrado ainda.</p>"}</div>
+  <div class="card"><h3>Gerar rascunho com IA</h3>
+  <form id="df2"><label>Tipo de rascunho</label><select name="kind"><option value="treino">Treino</option><option value="dieta">Dieta</option></select>
+  <label>Aluno (opcional)</label><select name="student_id"><option value="">—</option>${STUDENTS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
+  <label>Contexto / pedido</label><textarea name="context" rows="4" placeholder="Ex.: aluno intermediário, foco em quadríceps, 4x por semana"></textarea>
+  <button>Gerar rascunho com IA</button><p class="muted" id="draft-result"></p></form></div>`;
+  $("#af").onsubmit=async e=>{e.preventDefault();try{await api("/api/ai-archive",{method:"POST",body:fd(e.target)});toast("Salvo no acervo");aiView(c);}catch(err){toast(err.message);}};
+  c.querySelectorAll("[data-aidel]").forEach(b=>b.onclick=async()=>{await api(`/api/ai-archive/${b.dataset.aidel}`,{method:"DELETE"});aiView(c);});
+  $("#df2").onsubmit=async e=>{e.preventDefault();const out=$("#draft-result");out.textContent="Verificando...";
+    try{const r=await api("/api/ai-draft",{method:"POST",body:fd(e.target)});out.textContent=r.draft||"Sem rascunho.";}
+    catch(err){out.textContent=err.message;}};
 }
 async function paymentsView(c,onlyDue){
   await loadStudents(); let items=(await api("/api/payments")).items;
@@ -333,16 +377,68 @@ async function obligationsView(c){
     await api(`/api/obligations/${o.id}`,{method:"PUT",body:{...o,done:o.done?0:1,student_id:o.student_id||0}});obligationsView(c);});
 }
 
-const STUDENT_NAV=[["treino","Meu treino"],["dieta","Minha dieta"],["checkin","Check-in"],["feedbacks","Feedbacks"],["evolucao","Evolução"],["ranking","Ranking"]];
+function fmtDateTime(v){
+  if(!v) return "";
+  const d=new Date(String(v).replace(" ","T")+"Z");
+  return isNaN(d)?String(v):d.toLocaleString("pt-BR",{day:"2-digit",month:"2-digit",year:"numeric",hour:"2-digit",minute:"2-digit"});
+}
+function messagesHtml(messages,mySender,otherLabel){
+  if(!messages.length) return "<p class='muted'>Nenhuma mensagem ainda. Escreva a primeira dúvida abaixo.</p>";
+  return `<div class="chat">${messages.map(m=>`<div class="msg ${m.sender===mySender?"mine":"theirs"}">
+    <div class="msg-meta">${m.sender===mySender?"Você":esc(otherLabel)} · ${esc(fmtDateTime(m.created_at))}</div>
+    <div>${esc(m.body).replace(/\n/g,"<br>")}</div></div>`).join("")}</div>`;
+}
+function messageFormHtml(placeholder){
+  return `<form id="msgform"><label>Sua mensagem</label>
+  <textarea name="body" rows="3" maxlength="2000" required placeholder="${esc(placeholder)}"></textarea>
+  <button>Enviar mensagem</button></form>
+  <p class="muted">As mensagens ficam aqui no app. Não há aviso por push ou e-mail nesta etapa.</p>`;
+}
+async function coachMessagesView(c,selectedId){
+  const d=await api("/api/messages/conversations");
+  const list=d.conversations;
+  c.innerHTML=`<div class="card"><h3>Conversas</h3>
+  ${list.length?list.map(x=>`<button type="button" class="conv ${Number(selectedId)===x.student_id?"active":""}" data-conv="${x.student_id}">
+    <span class="conv-top"><b>${esc(x.name)}</b>${x.unread_count?`<span class="unread">${x.unread_count} não lida${x.unread_count>1?"s":""}</span>`:""}</span>
+    <span class="muted">${x.last_message?`${x.last_sender==="coach"?"Você: ":""}${esc(String(x.last_message).slice(0,120))}`:"Sem mensagens ainda"}${x.last_message_at?` · ${esc(fmtDateTime(x.last_message_at))}`:""}</span>
+  </button>`).join(""):"<p class='muted'>Nenhum aluno cadastrado ainda.</p>"}</div>
+  <div id="conv-detail"></div>`;
+  c.querySelectorAll("[data-conv]").forEach(b=>b.onclick=()=>coachMessagesView(c,Number(b.dataset.conv)));
+  if(!selectedId) return;
+  const detail=$("#conv-detail");
+  const conv=await api(`/api/messages/${selectedId}`);
+  detail.innerHTML=`<div class="card"><h3>${esc(conv.student.name)}</h3>
+  ${messagesHtml(conv.messages,"coach",conv.student.name)}
+  ${messageFormHtml("Responder ao aluno...")}</div>`;
+  detail.querySelector(".chat")?.scrollTo({top:detail.querySelector(".chat").scrollHeight});
+  $("#msgform").onsubmit=async e=>{e.preventDefault();
+    try{await api(`/api/messages/${selectedId}`,{method:"POST",body:fd(e.target)});toast("Mensagem enviada");coachMessagesView(c,selectedId);}
+    catch(err){toast(err.message);}};
+}
+async function studentMessagesView(c){
+  const d=await api("/api/student/messages");
+  c.innerHTML=`<div class="card"><h3>Fale com o Medeiros</h3>
+  <p class="muted">Tire suas dúvidas básicas de treino e dieta por aqui.</p>
+  ${messagesHtml(d.messages,"student","Medeiros")}
+  ${messageFormHtml("Escreva sua dúvida...")}</div>`;
+  c.querySelector(".chat")?.scrollTo({top:c.querySelector(".chat").scrollHeight});
+  $("#msgform").onsubmit=async e=>{e.preventDefault();
+    try{await api("/api/student/messages",{method:"POST",body:fd(e.target)});toast("Mensagem enviada");studentView("mensagens");}
+    catch(err){toast(err.message);}};
+}
+
+const STUDENT_NAV=[["treino","Meu treino"],["dieta","Minha dieta"],["checkin","Check-in"],["feedbacks","Feedbacks"],["mensagens","Fale com o Medeiros"],["evolucao","Evolução"],["ranking","Ranking"]];
 async function studentView(section){
   shell(STUDENT_NAV.find(n=>n[0]===section)?.[1]||"Área do aluno",STUDENT_NAV,section);
   const c=$("#content");
   try{
+    if(section==="mensagens"){ await studentMessagesView(c); return; }
     const d=await api("/api/student/area");
     if(section==="treino"){
       c.innerHTML=d.workouts.length?d.workouts.map(w=>`<div class="card"><h3>${esc(w.title)} <span class="muted">${esc(w.day_label)}</span></h3><p class="muted">${esc(w.notes)}</p>
       ${w.exercises.map(e=>`<details open><summary>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>
       ${e.video_url?`<a href="${esc(e.video_url)}" target="_blank" rel="noopener">▶ vídeo</a>`:""}</summary>
+      ${e.method?`<p><b>Método:</b> ${esc(e.method)}</p>`:""}${e.notes?`<p><b>Observações:</b> ${esc(e.notes)}</p>`:""}
       ${[["warmup","Aquecimento"],["prep","Preparo"],["work","Trabalho"]].map(([k,l])=>e[`${k}_sets`]?`<div class="phase"><b>${l}</b> — ${e[`${k}_sets`]} séries × ${esc(e[`${k}_reps`])} · intervalo ${esc(e[`${k}_rest`])} · carga sugerida ${esc(e[`${k}_load`]||"-")}
         ${Array.from({length:Number(e[`${k}_sets`])||0},(_,i)=>`<div class="row logrow" data-ex="${e.id}" data-name="${esc(e.exercise_name)}" data-group="${esc(e.muscle_group)}" data-phase="${l}" data-set="${i+1}">
         <span>Série ${i+1}</span><input class="lload" type="number" step="0.5" placeholder="Carga kg" style="flex:1"><input class="lreps" type="number" placeholder="Reps" style="flex:1"></div>`).join("")}</div>`:"").join("")}
@@ -356,10 +452,10 @@ async function studentView(section){
     else if(section==="dieta"){
       c.innerHTML=d.diets.length?d.diets.map(x=>`<div class="card"><h3>${esc(x.title)} <span class="muted">${esc(x.day_type)} · v${x.version}</span></h3>
       <p><b>Meta:</b> ${x.goal_kcal} kcal · P ${x.goal_protein}g · C ${x.goal_carbs}g · G ${x.goal_fat}g<br>
-      <b>Atual:</b> ${Math.round(x.totals.kcal)} kcal · P ${Math.round(x.totals.protein)}g · C ${Math.round(x.totals.carbs)}g · G ${Math.round(x.totals.fat)}g</p>
+      <b>Atual:</b> ${Math.round(x.totals.kcal)} kcal · P ${Math.round(x.totals.protein)}g · C ${Math.round(x.totals.carbs)}g · G ${Math.round(x.totals.fat)}g · Fibra ${Math.round(x.totals.fiber||0)}g · Sódio ${Math.round(x.totals.sodium||0)}mg</p>
       ${x.meals.map(m=>`<h4>${esc(m.name)}</h4>${m.options.map(o=>`<p class="muted">${esc(o.name)}</p><ul>${o.items.map(i=>`<li>${esc(i.food_name)} — ${i.grams}g${i.household?` (${esc(i.household)})`:""} · ${Math.round(i.kcal)} kcal</li>`).join("")}</ul>`).join("")}`).join("")}
-      ${x.supplementation?`<p><b>Suplementação:</b> ${esc(x.supplementation)}</p>`:""}${x.cardio?`<p><b>Cardio:</b> ${esc(x.cardio)}</p>`:""}
-      ${x.protocol?`<p><b>Protocolo:</b> ${esc(x.protocol)}</p>`:""}${x.peptides?`<p><b>Peptídeos:</b> ${esc(x.peptides)}</p>`:""}</div>`).join("")
+      ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.cardio?`<p><b>Cardio:</b> ${esc(x.cardio)}</p>`:""}
+      ${x.protocol?`<p><b>Protocolo:</b> ${esc(x.protocol)}</p>`:""}${x.peptides?`<p><b>Peptídeos:</b> ${esc(x.peptides)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}</div>`).join("")
       :"<div class='card'>Seu coach ainda não enviou dieta.</div>";
     }
     else if(section==="checkin"){
@@ -424,7 +520,7 @@ async function studentView(section){
       c.innerHTML=d.checkins.length?d.checkins.map(x=>`<div class="card"><span class="muted">${esc(x.created_at)}</span>${checkinHtml(x)}
       ${x.feedback?"":"<p class='muted'>Aguardando feedback do coach.</p>"}</div>`).join(""):"<div class='card'>Nenhum check-in enviado ainda.</div>";
     }
-    else if(section==="evolucao"){c.innerHTML=`<div class="card"><h3>Volume load evolutivo</h3>${volumeChart(d.volumeSeries)}</div>`;}
+    else if(section==="evolucao"){c.innerHTML=`<div class="card"><h3>Volume load evolutivo</h3>${volumeChart(d.volumeSeries)}${volumeByGroupHtml(d.volumeByGroup)}</div>`;}
     else if(section==="ranking"){c.innerHTML=`<div class="card"><h3>Ranking</h3><p class="muted">Pontos por seguir os treinos, fazer as anotações e enviar check-ins.</p>${rankingTable(d.ranking)}</div>`;}
   }catch(err){c.innerHTML=`<p>${esc(err.message)}</p>`;}
 }

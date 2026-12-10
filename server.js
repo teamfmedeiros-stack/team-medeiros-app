@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { DatabaseSync } = require("node:sqlite");
-const { FOODS, EXERCISES } = require("./seed");
+const { FOODS, FOOD_COLUMNS, EXERCISES } = require("./seed");
 
 const PORT = Number(process.env.PORT || 3000);
 const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || path.join(__dirname, "data", "team-medeiros.db");
@@ -34,12 +34,37 @@ CREATE TABLE IF NOT EXISTS obligations(id INTEGER PRIMARY KEY AUTOINCREMENT,stud
 CREATE TABLE IF NOT EXISTS foods(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE NOT NULL,kcal REAL DEFAULT 0,protein REAL DEFAULT 0,carbs REAL DEFAULT 0,fat REAL DEFAULT 0,source TEXT DEFAULT 'TACO',custom INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS exercise_library(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT UNIQUE NOT NULL,muscle_group TEXT NOT NULL,video_url TEXT DEFAULT '',custom INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS ai_archive(id INTEGER PRIMARY KEY AUTOINCREMENT,title TEXT NOT NULL,kind TEXT DEFAULT 'metodologia',content TEXT NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP);
+CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT,student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,sender TEXT NOT NULL CHECK(sender IN ('student','coach')),body TEXT NOT NULL,read_at TEXT,created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+CREATE INDEX IF NOT EXISTS idx_messages_student ON messages(student_id,id);
 CREATE TABLE IF NOT EXISTS checkin_photos(id INTEGER PRIMARY KEY AUTOINCREMENT,checkin_id INTEGER NOT NULL REFERENCES checkins(id) ON DELETE CASCADE,student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,pose TEXT NOT NULL CHECK(pose IN ('front','side','back')),filename TEXT UNIQUE NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,created_at TEXT DEFAULT CURRENT_TIMESTAMP,UNIQUE(checkin_id,pose));
 `);
-if (!db.prepare("PRAGMA table_info(checkins)").all().some(c => c.name === "ai_consent"))
-  db.exec("ALTER TABLE checkins ADD COLUMN ai_consent INTEGER DEFAULT 0");
-const insFood = db.prepare("INSERT OR IGNORE INTO foods(name,kcal,protein,carbs,fat,source,custom) VALUES(?,?,?,?,?,'TACO (NEPA/UNICAMP)',0)");
-for (const f of FOODS) insFood.run(...f);
+// Migrações seguras para banco já existente (volume do Railway): só adiciona
+// colunas que faltam, sem apagar dados.
+function addColumn(table,column,definition){
+  if(!db.prepare(`PRAGMA table_info(${table})`).all().some(c=>c.name===column))
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+addColumn("checkins","ai_consent","INTEGER DEFAULT 0");
+addColumn("workout_exercises","method","TEXT DEFAULT ''");
+addColumn("workout_exercises","notes","TEXT DEFAULT ''");
+addColumn("diets","notes","TEXT DEFAULT ''");
+addColumn("diet_items","fiber","REAL DEFAULT 0");
+addColumn("diet_items","sodium","REAL DEFAULT 0");
+for(const col of FOOD_COLUMNS) if(col!=="name")
+  addColumn("foods",col,col==="category"?"TEXT DEFAULT ''":"REAL");
+// Semeadura TACO completa (597 alimentos): insere os novos e atualiza os
+// nutrientes dos já existentes, sem duplicar e sem sobrescrever itens
+// próprios do coach (custom=1) que tenham o mesmo nome.
+{
+  const cols=FOOD_COLUMNS;
+  const updates=cols.slice(1).map(c=>`${c}=excluded.${c}`).join(",");
+  const upsert=db.prepare(`INSERT INTO foods(${cols.join(",")},source,custom) VALUES(${cols.map(()=>"?").join(",")},'TACO (NEPA/UNICAMP, 4ª ed. 2011)',0)
+    ON CONFLICT(name) DO UPDATE SET ${updates},source=excluded.source WHERE foods.custom=0`);
+  db.exec("BEGIN");
+  try{ for(const f of FOODS) upsert.run(...f); db.exec("COMMIT"); }
+  catch(e){ db.exec("ROLLBACK"); throw e; }
+}
 const insEx = db.prepare("INSERT OR IGNORE INTO exercise_library(name,muscle_group,custom) VALUES(?,?,0)");
 for (const [g, list] of Object.entries(EXERCISES)) for (const n of list) insEx.run(n, g);
 const defSettings = { diet_adjustments:"", checkin_adjustments:"", ranking_points: JSON.stringify({checkin:10,workout_day:10,log_entry:1,volume_per_1000kg:1}) };
@@ -71,6 +96,7 @@ function body(req,maxBytes=1e6){ return new Promise((resolve,reject)=>{ let d=""
     try{resolve(d?JSON.parse(d):{});}catch{reject(new Error("JSON inválido"));} }); }); }
 const num=(v,d=0)=>{ const n=Number(v); return Number.isFinite(n)?n:d; };
 const str=(v,d="")=> v==null?d:String(v).slice(0,2000);
+const strLong=(v,d="")=> v==null?d:String(v).slice(0,200000);
 const loginAttempts=new Map();
 
 // ----- Fotos de check-in (frente/lado/costas) -----
@@ -121,34 +147,70 @@ function ranking(){
 function volumeSeries(studentId){
   return db.prepare("SELECT log_date date,ROUND(SUM(volume),1) volume,COUNT(*) entries FROM exercise_logs WHERE student_id=? GROUP BY log_date ORDER BY log_date").all(studentId);
 }
+// Volume load separado por grupamento muscular: total por grupo + série por data.
+function volumeByGroup(studentId){
+  const rows=db.prepare(`SELECT log_date date,COALESCE(NULLIF(TRIM(muscle_group),''),'Sem grupamento') muscle_group,
+    ROUND(SUM(volume),1) volume,COUNT(*) entries FROM exercise_logs WHERE student_id=?
+    GROUP BY log_date,muscle_group ORDER BY muscle_group,log_date`).all(studentId);
+  const byGroup=new Map();
+  for(const r of rows){
+    if(!byGroup.has(r.muscle_group)) byGroup.set(r.muscle_group,{muscle_group:r.muscle_group,total:0,series:[]});
+    const g=byGroup.get(r.muscle_group); g.total=Math.round((g.total+r.volume)*10)/10;
+    g.series.push({date:r.date,volume:r.volume,entries:r.entries});
+  }
+  return [...byGroup.values()].sort((a,b)=>b.total-a.total);
+}
 function workoutFull(w){ return {...w,exercises:db.prepare("SELECT * FROM workout_exercises WHERE workout_id=? ORDER BY sort,id").all(w.id)}; }
 function dietFull(d){
   const meals=db.prepare("SELECT * FROM diet_meals WHERE diet_id=? ORDER BY sort,id").all(d.id).map(m=>({...m,
     options:db.prepare("SELECT * FROM diet_options WHERE meal_id=? ORDER BY sort,id").all(m.id).map(o=>({...o,
       items:db.prepare("SELECT * FROM diet_items WHERE option_id=? ORDER BY id").all(o.id)}))}));
-  let totals={kcal:0,protein:0,carbs:0,fat:0};
-  for(const m of meals){ const o=m.options[0]; if(o) for(const i of o.items){ totals.kcal+=i.kcal; totals.protein+=i.protein; totals.carbs+=i.carbs; totals.fat+=i.fat; } }
+  let totals={kcal:0,protein:0,carbs:0,fat:0,fiber:0,sodium:0};
+  for(const m of meals){ const o=m.options[0]; if(o) for(const i of o.items){ totals.kcal+=i.kcal; totals.protein+=i.protein; totals.carbs+=i.carbs; totals.fat+=i.fat; totals.fiber+=i.fiber||0; totals.sodium+=i.sodium||0; } }
   for(const k in totals) totals[k]=Math.round(totals[k]*10)/10;
   return {...d,meals,totals};
 }
 function saveWorkoutExercises(workoutId,exercises){
   db.prepare("DELETE FROM workout_exercises WHERE workout_id=?").run(workoutId);
-  const ins=db.prepare(`INSERT INTO workout_exercises(workout_id,exercise_name,muscle_group,video_url,sort,warmup_sets,warmup_reps,warmup_rest,warmup_load,prep_sets,prep_reps,prep_rest,prep_load,work_sets,work_reps,work_rest,work_load) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
-  (exercises||[]).forEach((e,i)=>ins.run(workoutId,str(e.exercise_name),str(e.muscle_group),str(e.video_url),i,
+  const ins=db.prepare(`INSERT INTO workout_exercises(workout_id,exercise_name,muscle_group,video_url,method,notes,sort,warmup_sets,warmup_reps,warmup_rest,warmup_load,prep_sets,prep_reps,prep_rest,prep_load,work_sets,work_reps,work_rest,work_load) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+  // Link de vídeo informado no treino fica salvo no banco de exercícios,
+  // para preencher automaticamente nas próximas montagens (sem inventar links).
+  const updVideo=db.prepare("UPDATE exercise_library SET video_url=? WHERE name=? AND ?<>''");
+  (exercises||[]).forEach((e,i)=>{ updVideo.run(str(e.video_url),str(e.exercise_name),str(e.video_url));
+    ins.run(workoutId,str(e.exercise_name),str(e.muscle_group),str(e.video_url),str(e.method),str(e.notes),i,
     num(e.warmup_sets),str(e.warmup_reps),str(e.warmup_rest),str(e.warmup_load),
     num(e.prep_sets),str(e.prep_reps),str(e.prep_rest),str(e.prep_load),
-    num(e.work_sets),str(e.work_reps),str(e.work_rest),str(e.work_load)));
+    num(e.work_sets),str(e.work_reps),str(e.work_rest),str(e.work_load)); });
 }
 function saveDietMeals(dietId,meals){
   db.prepare("DELETE FROM diet_meals WHERE diet_id=?").run(dietId);
   (meals||[]).forEach((m,mi)=>{
-    const mealId=db.prepare("INSERT INTO diet_meals(diet_id,name,sort) VALUES(?,?,?)").run(dietId,str(m.name,"Refeição"),mi).lastInsertRowid;
+    const mealId=db.prepare("INSERT INTO diet_meals(diet_id,name,sort) VALUES(?,?,?)").run(dietId,str(m.name,`Refeição ${mi+1}`),mi).lastInsertRowid;
     (m.options?.length?m.options:[{name:"Opção 1",items:[]}]).forEach((o,oi)=>{
       const optId=db.prepare("INSERT INTO diet_options(meal_id,name,sort) VALUES(?,?,?)").run(mealId,str(o.name,"Opção"),oi).lastInsertRowid;
-      const ins=db.prepare("INSERT INTO diet_items(option_id,food_name,grams,household,kcal,protein,carbs,fat) VALUES(?,?,?,?,?,?,?,?)");
-      (o.items||[]).forEach(i=>ins.run(optId,str(i.food_name),num(i.grams,100),str(i.household),num(i.kcal),num(i.protein),num(i.carbs),num(i.fat)));
+      const ins=db.prepare("INSERT INTO diet_items(option_id,food_name,grams,household,kcal,protein,carbs,fat,fiber,sodium) VALUES(?,?,?,?,?,?,?,?,?,?)");
+      (o.items||[]).forEach(i=>ins.run(optId,str(i.food_name),num(i.grams,100),str(i.household),num(i.kcal),num(i.protein),num(i.carbs),num(i.fat),num(i.fiber),num(i.sodium)));
     });
   });
+}
+
+// ----- Mensagens "Fale com o Medeiros" -----
+const MESSAGE_MAX=2000;
+function messageBody(b){
+  const text=String(b?.body??"").trim();
+  if(!text) return {error:"Escreva uma mensagem antes de enviar"};
+  if(text.length>MESSAGE_MAX) return {error:`Mensagem muito longa (máximo de ${MESSAGE_MAX} caracteres)`};
+  return {text};
+}
+function conversationMessages(studentId){
+  // Últimas 200 mensagens, em ordem cronológica.
+  return db.prepare(`SELECT * FROM (SELECT id,student_id,sender,body,read_at,created_at
+    FROM messages WHERE student_id=? ORDER BY id DESC LIMIT 200) ORDER BY id ASC`).all(studentId);
+}
+function insertMessage(studentId,sender,text){
+  const id=db.prepare("INSERT INTO messages(student_id,sender,body) VALUES(?,?,?)")
+    .run(studentId,sender,text).lastInsertRowid;
+  return db.prepare("SELECT id,student_id,sender,body,read_at,created_at FROM messages WHERE id=?").get(id);
 }
 
 async function api(req,res,url){
@@ -194,7 +256,7 @@ async function api(req,res,url){
       workouts:db.prepare("SELECT * FROM workouts WHERE student_id=? AND published=1 ORDER BY id DESC").all(a.userId).map(workoutFull),
       diets:db.prepare("SELECT * FROM diets WHERE student_id=? AND published=1 ORDER BY id DESC").all(a.userId).map(dietFull),
       checkins:photosForCheckins(db.prepare("SELECT * FROM checkins WHERE student_id=? ORDER BY id DESC").all(a.userId)),
-      volumeSeries:volumeSeries(a.userId), ranking:ranking()});
+      volumeSeries:volumeSeries(a.userId), volumeByGroup:volumeByGroup(a.userId), ranking:ranking()});
   }
   if(p==="/api/student/checkins"&&method==="POST"){ const a=needStudent(); if(!a) return;
     const b=await body(req,Math.ceil(PHOTO_MAX_BYTES*3*1.4)+1e6);
@@ -235,13 +297,24 @@ async function api(req,res,url){
     if(!checkin.ai_consent) return send(res,403,{error:"Este aluno não autorizou o envio das fotos para um provedor de IA. Peça o consentimento dele no próximo check-in."});
     return send(res,501,{error:`Provedor "${AI_PROVIDER}" configurado, mas a integração de análise ainda não foi ativada nesta versão. Nenhuma foto foi enviada. A decisão final é sempre do coach; IA é só apoio, nunca diagnóstico.`});
   }
+  if(p==="/api/student/messages"&&method==="GET"){ const a=needStudent(); if(!a) return;
+    const asked=url.searchParams.get("student_id");
+    if(asked!==null&&Number(asked)!==a.userId) return send(res,403,{error:"Você só pode ver a sua conversa"});
+    db.prepare("UPDATE messages SET read_at=CURRENT_TIMESTAMP WHERE student_id=? AND sender='coach' AND read_at IS NULL").run(a.userId);
+    return send(res,200,{messages:conversationMessages(a.userId)});
+  }
+  if(p==="/api/student/messages"&&method==="POST"){ const a=needStudent(); if(!a) return; const b=await body(req);
+    if(b.student_id!=null&&Number(b.student_id)!==a.userId) return send(res,403,{error:"Você só pode enviar na sua conversa"});
+    const v=messageBody(b); if(v.error) return send(res,400,{error:v.error});
+    return send(res,201,{ok:true,message:insertMessage(a.userId,"student",v.text)});
+  }
   if(p==="/api/student/logs"&&method==="POST"){ const a=needStudent(); if(!a) return; const b=await body(req);
     const ins=db.prepare("INSERT INTO exercise_logs(student_id,workout_exercise_id,exercise_name,muscle_group,phase,set_number,load,reps,volume,log_date) VALUES(?,?,?,?,?,?,?,?,?,COALESCE(?,date('now')))");
     let total=0,count=0;
     for(const l of (b.logs||[])){ const load=num(l.load),reps=Math.round(num(l.reps)); if(load<=0||reps<=0) continue;
       const vol=load*reps; total+=vol; count++;
       ins.run(a.userId,l.workout_exercise_id||null,str(l.exercise_name),str(l.muscle_group),str(l.phase,"trabalho"),Math.round(num(l.set_number,1)),load,reps,vol,l.log_date||null); }
-    return send(res,201,{ok:true,count,volume:total,volumeSeries:volumeSeries(a.userId)});
+    return send(res,201,{ok:true,count,volume:total,volumeSeries:volumeSeries(a.userId),volumeByGroup:volumeByGroup(a.userId)});
   }
 
   // ----- Coach -----
@@ -254,6 +327,7 @@ async function api(req,res,url){
       overduePayments:one("SELECT COUNT(*) n FROM payments WHERE status!='pago' AND due_date<date('now')"),
       receivedMonth:db.prepare("SELECT COALESCE(SUM(amount),0) n FROM payments WHERE status='pago' AND strftime('%Y-%m',paid_date)=strftime('%Y-%m','now')").get().n,
       foods:one("SELECT COUNT(*) n FROM foods"), exercises:one("SELECT COUNT(*) n FROM exercise_library"),
+      unreadMessages:one("SELECT COUNT(*) n FROM messages WHERE sender='student' AND read_at IS NULL"),
       ranking:ranking().slice(0,5)});
   }
   if(p==="/api/students"&&method==="GET"){ if(!needCoach()) return;
@@ -281,7 +355,7 @@ async function api(req,res,url){
       diets:db.prepare("SELECT * FROM diets WHERE student_id=? ORDER BY id DESC").all(id).map(dietFull),
       checkins:photosForCheckins(db.prepare("SELECT * FROM checkins WHERE student_id=? ORDER BY id DESC").all(id)),
       payments:db.prepare("SELECT * FROM payments WHERE student_id=? ORDER BY due_date DESC").all(id),
-      volumeSeries:volumeSeries(id),
+      volumeSeries:volumeSeries(id), volumeByGroup:volumeByGroup(id),
       logs:db.prepare("SELECT * FROM exercise_logs WHERE student_id=? ORDER BY id DESC LIMIT 100").all(id)}); }
 
   if(p==="/api/workouts"&&method==="POST"){ if(!needCoach()) return; const b=await body(req);
@@ -293,14 +367,14 @@ async function api(req,res,url){
     saveWorkoutExercises(id,b.exercises); return send(res,200,{ok:true}); }
 
   if(p==="/api/diets"&&method==="POST"){ if(!needCoach()) return; const b=await body(req);
-    const id=db.prepare("INSERT INTO diets(student_id,title,day_type,goal_kcal,goal_protein,goal_carbs,goal_fat,supplementation,cardio,protocol,peptides,published) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)")
-      .run(num(b.student_id),str(b.title,"Dieta"),str(b.day_type),num(b.goal_kcal),num(b.goal_protein),num(b.goal_carbs),num(b.goal_fat),str(b.supplementation),str(b.cardio),str(b.protocol),str(b.peptides),b.published===false?0:1).lastInsertRowid;
+    const id=db.prepare("INSERT INTO diets(student_id,title,day_type,goal_kcal,goal_protein,goal_carbs,goal_fat,supplementation,cardio,protocol,peptides,notes,published) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)")
+      .run(num(b.student_id),str(b.title,"Dieta"),str(b.day_type),num(b.goal_kcal),num(b.goal_protein),num(b.goal_carbs),num(b.goal_fat),str(b.supplementation),str(b.cardio),str(b.protocol),str(b.peptides),str(b.notes),b.published===false?0:1).lastInsertRowid;
     saveDietMeals(id,b.meals); return send(res,201,{ok:true,id}); }
   if((m=p.match(/^\/api\/diets\/(\d+)$/))&&(method==="PUT"||method==="DELETE")){ if(!needCoach()) return; const id=Number(m[1]);
     if(method==="DELETE"){ db.prepare("DELETE FROM diets WHERE id=?").run(id); return send(res,200,{ok:true}); }
     const b=await body(req);
-    db.prepare("UPDATE diets SET title=?,day_type=?,goal_kcal=?,goal_protein=?,goal_carbs=?,goal_fat=?,supplementation=?,cardio=?,protocol=?,peptides=?,published=?,version=version+1 WHERE id=?")
-      .run(str(b.title),str(b.day_type),num(b.goal_kcal),num(b.goal_protein),num(b.goal_carbs),num(b.goal_fat),str(b.supplementation),str(b.cardio),str(b.protocol),str(b.peptides),b.published===false?0:1,id);
+    db.prepare("UPDATE diets SET title=?,day_type=?,goal_kcal=?,goal_protein=?,goal_carbs=?,goal_fat=?,supplementation=?,cardio=?,protocol=?,peptides=?,notes=?,published=?,version=version+1 WHERE id=?")
+      .run(str(b.title),str(b.day_type),num(b.goal_kcal),num(b.goal_protein),num(b.goal_carbs),num(b.goal_fat),str(b.supplementation),str(b.cardio),str(b.protocol),str(b.peptides),str(b.notes),b.published===false?0:1,id);
     saveDietMeals(id,b.meals); return send(res,200,{ok:true}); }
 
   if(p==="/api/checkins"&&method==="GET"){ if(!needCoach()) return;
@@ -309,8 +383,33 @@ async function api(req,res,url){
   if((m=p.match(/^\/api\/checkins\/(\d+)\/feedback$/))&&method==="PUT"){ if(!needCoach()) return; const b=await body(req);
     db.prepare("UPDATE checkins SET feedback=?,feedback_at=CURRENT_TIMESTAMP WHERE id=?").run(str(b.feedback),Number(m[1])); return send(res,200,{ok:true}); }
 
+  if(p==="/api/messages/conversations"&&method==="GET"){ if(!needCoach()) return;
+    const conversations=db.prepare(`SELECT s.id student_id,s.name,s.username,s.status,
+      (SELECT COUNT(*) FROM messages m WHERE m.student_id=s.id AND m.sender='student' AND m.read_at IS NULL) unread_count,
+      (SELECT COUNT(*) FROM messages m WHERE m.student_id=s.id) total_messages,
+      (SELECT m.body FROM messages m WHERE m.student_id=s.id ORDER BY m.id DESC LIMIT 1) last_message,
+      (SELECT m.sender FROM messages m WHERE m.student_id=s.id ORDER BY m.id DESC LIMIT 1) last_sender,
+      (SELECT m.created_at FROM messages m WHERE m.student_id=s.id ORDER BY m.id DESC LIMIT 1) last_message_at,
+      (SELECT MAX(m.id) FROM messages m WHERE m.student_id=s.id) last_message_id
+      FROM students s
+      ORDER BY (last_message_id IS NULL),last_message_id DESC,s.name`).all();
+    return send(res,200,{conversations});
+  }
+  if((m=p.match(/^\/api\/messages\/(\d+)$/))&&method==="GET"){ if(!needCoach()) return; const id=Number(m[1]);
+    const student=db.prepare("SELECT id,name,username,status FROM students WHERE id=?").get(id);
+    if(!student) return send(res,404,{error:"Aluno não encontrado"});
+    db.prepare("UPDATE messages SET read_at=CURRENT_TIMESTAMP WHERE student_id=? AND sender='student' AND read_at IS NULL").run(id);
+    return send(res,200,{student,messages:conversationMessages(id)});
+  }
+  if((m=p.match(/^\/api\/messages\/(\d+)$/))&&method==="POST"){ if(!needCoach()) return; const id=Number(m[1]);
+    const student=db.prepare("SELECT id FROM students WHERE id=?").get(id);
+    if(!student) return send(res,404,{error:"Aluno não encontrado"});
+    const b=await body(req); const v=messageBody(b); if(v.error) return send(res,400,{error:v.error});
+    return send(res,201,{ok:true,message:insertMessage(id,"coach",v.text)});
+  }
+
   const crud={
-    "/api/foods":{table:"foods",fields:["name","kcal","protein","carbs","fat","source","custom"],nums:["kcal","protein","carbs","fat","custom"],order:"name"},
+    "/api/foods":{table:"foods",fields:[...FOOD_COLUMNS,"source","custom"],nums:[...FOOD_COLUMNS.filter(c=>c!=="name"&&c!=="category"),"custom"],order:"name"},
     "/api/exercise-library":{table:"exercise_library",fields:["name","muscle_group","video_url","custom"],nums:["custom"],order:"muscle_group,name"},
     "/api/payments":{table:"payments",fields:["student_id","description","amount","due_date","paid_date","status"],nums:["student_id","amount"],order:"due_date DESC"},
     "/api/obligations":{table:"obligations",fields:["student_id","title","due_date","done","notes"],nums:["student_id","done"],order:"done,due_date"},
@@ -322,15 +421,35 @@ async function api(req,res,url){
       if(q) rows=rows.filter(r=>JSON.stringify(r).toLowerCase().includes(q));
       return send(res,200,{items:rows}); }
     if(p===route&&method==="POST"){ if(!needCoach()) return; const b=await body(req);
-      const vals=cfg.fields.map(f=>{let v=cfg.nums.includes(f)?num(b[f]):(b[f]===""?null:str(b[f])); if(f==="student_id"&&!v) v=null; return v;});
+      const vals=cfg.fields.map(f=>{let v=cfg.nums.includes(f)?(b[f]===""||b[f]==null?null:num(b[f])):(b[f]===""?null:str(b[f])); if(f==="student_id"&&!v) v=null; if(f==="custom") v=num(b[f]); return v;});
       try{ const id=db.prepare(`INSERT INTO ${cfg.table}(${cfg.fields.join(",")}) VALUES(${cfg.fields.map(()=>"?").join(",")})`).run(...vals).lastInsertRowid;
         return send(res,201,{ok:true,id}); }catch(e){ return send(res,409,{error:"Registro já existe ou inválido"}); } }
     const mm=p.match(new RegExp("^"+route.replace(/\//g,"\\/")+"\\/(\\d+)$"));
     if(mm&&(method==="PUT"||method==="DELETE")){ if(!needCoach()) return; const id=Number(mm[1]);
       if(method==="DELETE"){ db.prepare(`DELETE FROM ${cfg.table} WHERE id=?`).run(id); return send(res,200,{ok:true}); }
-      const b=await body(req); const vals=cfg.fields.map(f=>{let v=cfg.nums.includes(f)?num(b[f]):(b[f]===""?null:str(b[f])); if(f==="student_id"&&!v) v=null; return v;});
+      const b=await body(req); const vals=cfg.fields.map(f=>{let v=cfg.nums.includes(f)?(b[f]===""||b[f]==null?null:num(b[f])):(b[f]===""?null:str(b[f])); if(f==="student_id"&&!v) v=null; if(f==="custom") v=num(b[f]); return v;});
       try{ db.prepare(`UPDATE ${cfg.table} SET ${cfg.fields.map(f=>f+"=?").join(",")} WHERE id=?`).run(...vals,id); return send(res,200,{ok:true}); }
       catch(e){ return send(res,409,{error:"Registro já existe ou inválido"}); } }
+  }
+  // ----- IA: acervo/metodologia do coach + rascunho (desligado por padrão) -----
+  if(p==="/api/ai-archive"&&method==="GET"){ if(!needCoach()) return;
+    return send(res,200,{aiConfigured:AI_CONFIGURED,aiProvider:AI_CONFIGURED?AI_PROVIDER:null,
+      items:db.prepare("SELECT id,title,kind,content,created_at FROM ai_archive ORDER BY id DESC").all()}); }
+  if(p==="/api/ai-archive"&&method==="POST"){ if(!needCoach()) return; const b=await body(req,2e6);
+    if(!str(b.title)||!strLong(b.content)) return send(res,400,{error:"Informe título e o texto do acervo/metodologia"});
+    const kind=["treino","dieta","metodologia"].includes(b.kind)?b.kind:"metodologia";
+    const id=db.prepare("INSERT INTO ai_archive(title,kind,content) VALUES(?,?,?)").run(str(b.title),kind,strLong(b.content)).lastInsertRowid;
+    return send(res,201,{ok:true,id}); }
+  if((m=p.match(/^\/api\/ai-archive\/(\d+)$/))&&method==="DELETE"){ if(!needCoach()) return;
+    db.prepare("DELETE FROM ai_archive WHERE id=?").run(Number(m[1])); return send(res,200,{ok:true}); }
+  // Gerar rascunho de treino/dieta com IA: estrutura pronta, DESLIGADA sem
+  // provedor. Nunca gera texto falso, nunca envia ao aluno: no futuro, o
+  // resultado será só um rascunho para revisão/edição do coach.
+  if(p==="/api/ai-draft"&&method==="POST"){ if(!needCoach()) return; const b=await body(req,2e6);
+    const kind=b.kind==="dieta"?"dieta":"treino";
+    const archiveCount=db.prepare("SELECT COUNT(*) n FROM ai_archive").get().n;
+    if(!AI_CONFIGURED) return send(res,409,{error:`IA de ${kind} ainda não conectada. Para ativar, escolha um provedor (recomendado: Gemini 2.5 Flash-Lite no plano pago) e configure AI_PROVIDER e AI_API_KEY nas variáveis do Railway. Nenhum dado saiu do app. Acervo registrado até agora: ${archiveCount} texto(s).`,archiveCount});
+    return send(res,501,{error:`Provedor "${AI_PROVIDER}" configurado, mas a geração de rascunho de ${kind} ainda não foi ativada nesta versão. Nenhum dado foi enviado. Quando ativada, o resultado será só um rascunho para revisão do coach, nunca envio automático ao aluno.`,archiveCount});
   }
   if(p==="/api/settings"&&method==="GET"){ if(!needCoach()) return;
     const o={}; for(const r of db.prepare("SELECT * FROM settings").all()) o[r.key]=r.value; return send(res,200,{settings:o}); }
