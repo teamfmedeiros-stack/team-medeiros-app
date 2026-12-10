@@ -11,8 +11,13 @@ const DB_PATH = process.env.DATABASE_PATH || process.env.DB_PATH || path.join(__
 // Fotos de check-in: arquivos no volume persistente (Railway: /data/uploads).
 const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(path.dirname(DB_PATH), "uploads");
 const PHOTO_MAX_BYTES = Math.max(1, Number(process.env.PHOTO_MAX_MB || 5)) * 1024 * 1024;
-const AI_PROVIDER = (process.env.AI_PROVIDER || "").trim();
-const AI_CONFIGURED = Boolean(AI_PROVIDER && (process.env.AI_API_KEY || "").trim());
+const AI_PROVIDER = (process.env.AI_PROVIDER || "").trim().toLowerCase();
+const AI_API_KEY = (process.env.AI_API_KEY || "").trim();
+const AI_MODEL_RAW = (process.env.AI_MODEL || "").trim();
+const AI_MODEL = /^[A-Za-z0-9._-]+$/.test(AI_MODEL_RAW) ? AI_MODEL_RAW : "gemini-2.5-flash-lite";
+// Gemini é o provedor ligado: AI_PROVIDER pode ficar vazio se houver chave,
+// mas um provedor diferente não é aceito silenciosamente.
+const AI_CONFIGURED = Boolean(AI_API_KEY && (!AI_PROVIDER || AI_PROVIDER === "gemini"));
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 const db = new DatabaseSync(DB_PATH);
@@ -265,6 +270,101 @@ function volumeByGroup(studentId){
   return [...byGroup.values()].sort((a,b)=>b.total-a.total);
 }
 const normName=s=>String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().trim().replace(/\s+/g," ");
+
+// ----- IA (Gemini): rascunho de treino/dieta e análise assistida -----
+// A chave vai só no header x-goog-api-key (nunca na URL) e nunca é logada;
+// prompt com dados do aluno também não é logado.
+function aiNotConfiguredError(){
+  if(AI_API_KEY && AI_PROVIDER && AI_PROVIDER!=="gemini")
+    return {status:409,error:`Provedor de IA "${AI_PROVIDER}" não é o ligado neste app. Use AI_PROVIDER=gemini e uma AI_API_KEY do Google AI Studio nas variáveis do Railway. Nenhum dado saiu do app.`};
+  return {status:409,error:"IA ainda não conectada. Para ativar, crie uma chave no Google AI Studio e configure AI_PROVIDER=gemini e AI_API_KEY nas variáveis do Railway (nunca no chat nem no GitHub). Nenhum dado saiu do app."};
+}
+async function geminiGenerate(parts,maxOutputTokens=4096){
+  if(!AI_CONFIGURED){ const e=aiNotConfiguredError(); throw Object.assign(new Error(e.error),{status:e.status}); }
+  const ctrl=new AbortController();
+  const timer=setTimeout(()=>ctrl.abort(),60000);
+  let resp;
+  try{
+    resp=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(AI_MODEL)}:generateContent`,{
+      method:"POST",
+      headers:{"Content-Type":"application/json","x-goog-api-key":AI_API_KEY},
+      body:JSON.stringify({contents:[{role:"user",parts}],
+        generationConfig:{temperature:0.4,maxOutputTokens}}),
+      signal:ctrl.signal});
+  }catch(e){
+    throw Object.assign(new Error(e?.name==="AbortError"
+      ? "A IA demorou demais para responder. Tente de novo em instantes."
+      : "Não consegui falar com a IA agora (rede). Tente de novo em instantes."),{status:502});
+  }finally{ clearTimeout(timer); }
+  let data=null; try{ data=await resp.json(); }catch{}
+  if(!resp.ok){
+    const msg=resp.status===429
+      ? "A cota da IA foi atingida por agora. Aguarde um pouco ou confira o plano/faturamento no Google AI Studio."
+      : (resp.status===400||resp.status===401||resp.status===403)
+        ? "A IA recusou o pedido: confira se a AI_API_KEY do Railway está correta e ativa no Google AI Studio."
+        : resp.status===404
+          ? "Modelo de IA não encontrado: confira o AI_MODEL nas variáveis do Railway (padrão: gemini-2.5-flash-lite)."
+          : "A IA está indisponível no momento. Tente de novo em instantes.";
+    throw Object.assign(new Error(msg),{status:502});
+  }
+  const text=(data?.candidates?.[0]?.content?.parts||[]).map(p=>p.text||"").join("").trim();
+  if(!text) throw Object.assign(new Error("A IA não retornou texto desta vez. Tente de novo, talvez com instruções mais curtas."),{status:502});
+  return text;
+}
+function aiArchiveText(){
+  const items=db.prepare("SELECT title,kind,content FROM ai_archive ORDER BY id").all();
+  let out="",used=0;
+  for(const i of items){
+    const chunk=`\n\n### [${i.kind}] ${i.title}\n${i.content}`;
+    if(used+chunk.length>80000){ out+="\n\n[acervo truncado por tamanho]"; break; }
+    out+=chunk; used+=chunk.length;
+  }
+  return {count:items.length,text:out||"\n(nenhum texto de acervo registrado ainda)"};
+}
+function aiBankList(kind){
+  if(kind==="dieta"){
+    const rows=db.prepare("SELECT name,kcal,protein,carbs,fat FROM foods ORDER BY name").all();
+    return "ALIMENTOS PERMITIDOS (banco TACO do app; valores por 100 g: kcal, proteína/carbo/gordura em g). Use somente estes nomes, exatamente como escritos:\n"
+      +rows.map(r=>`- ${r.name} (${Math.round(r.kcal||0)} kcal, P ${r.protein??0} / C ${r.carbs??0} / G ${r.fat??0})`).join("\n");
+  }
+  const rows=db.prepare("SELECT name,muscle_group FROM exercise_library ORDER BY muscle_group,name").all();
+  return "EXERCÍCIOS PERMITIDOS (banco de exercícios do app, por grupamento). Use somente estes nomes, exatamente como escritos:\n"
+    +rows.map(r=>`- ${r.name} [${r.muscle_group}]`).join("\n");
+}
+function aiDraftPrompt(kind,student,instructions){
+  const archive=aiArchiveText();
+  const studentText=student
+    ? `Aluno selecionado: ${student.name}. Serviço: ${student.has_diet===0?"Só treino (sem dieta)":"Treino + Dieta"}. Plano: ${student.plan||"não informado"}.`
+    : "Nenhum aluno selecionado (rascunho genérico no estilo do coach).";
+  const format=kind==="dieta"
+    ? `Formato da dieta (igual ao app): título; refeições numeradas "Refeição 1", "Refeição 2", ... com alimentos em gramas (g) ou ml, substituições com "ou" quando fizer sentido no estilo do acervo; ao final, "Suplementação essencial" e "Observações finais". Não invente calorias/macros: se citar, calcule só a partir dos valores por 100 g da lista de alimentos. Não invente suplemento que não esteja no acervo.`
+    : `Formato do treino (igual ao app): divisão da semana (dias SEG a DOM) e, para cada treino/grupamento, os exercícios numerados com as fases Aquecimento, Preparo e Trabalho — cada fase com séries x repetições e descanso — mais Método e Observações por exercício quando o estilo do acervo pedir. Não invente carga em kg: deixe a carga para o coach/aluno anotarem.`;
+  const prompt=`Você é o assistente do coach Felipe Medeiros (Team Medeiros) e monta apenas um RASCUNHO de ${kind} no estilo dele, para ele revisar, editar e aprovar. Nada é enviado ao aluno automaticamente.
+
+REGRAS OBRIGATÓRIAS:
+- Siga a metodologia e os exemplos do acervo abaixo; quando o acervo não cobrir algo, não invente: sinalize com "[coach: definir]".
+- Use somente itens da lista permitida abaixo, com o nome exato. Se um item do acervo não estiver na lista, escolha o equivalente mais próximo da lista e sinalize a troca.
+- Respeite o serviço do aluno: aluno "Só treino" não recebe dieta.
+- Não faça diagnóstico nem recomendação médica. Não prometa resultado.
+- Responda em português, direto, só com o rascunho (sem explicar seu raciocínio).
+
+${format}
+
+${studentText}
+
+INSTRUÇÕES DO COACH:
+${instructions||"(sem instruções adicionais; siga o acervo)"}
+
+ACERVO E METODOLOGIA DO COACH (${archive.count} texto(s)):${archive.text}
+
+${aiBankList(kind)}`;
+  return {prompt,archiveCount:archive.count};
+}
+function checkinSummaryText(x,label){
+  if(!x) return "";
+  const v=(val,suf="")=>val==null||val===""?"-":`${val}${suf}`;
+  return `${label}: peso jejum ${v(x.weight_prev," kg")} -> ${v(x.weight_now," kg")}; adesão dieta+treino ${v(x.adherence)}/10${x.adherence_reason?` (${x.adherence_reason})`:""}; refeição livre: ${x.free_meal?(x.free_meal_what||"sim"):"não"}; fome ${v(x.hunger)}/10; digestivo: ${x.digestive?(x.digestive_meal||"sim"):"não"}; sono ${v(x.sleep_hours,"h")} qualidade ${v(x.sleep_quality)}/5; pump ${v(x.pump)}/5, energia ${v(x.energy)}/5, força ${v(x.strength)}/5, recuperação ${v(x.recovery)}/5.${x.notes?` Observações do aluno: ${x.notes}`:""}`;
+}
 function workoutFull(w){
   const exercises=db.prepare("SELECT * FROM workout_exercises WHERE workout_id=? ORDER BY sort,id").all(w.id);
   // Fallback de vídeo: exercício prescrito sem link gravado busca o vídeo
@@ -528,14 +628,27 @@ async function api(req,res,url){
       "Cache-Control":"private, no-store","Content-Disposition":"inline"});
     return fs.createReadStream(full).pipe(res);
   }
-  // Análise assistida por IA: estrutura opcional, desligada por padrão.
-  // Nunca gera análise sem provedor real conectado; sem configuração, só explica.
+  // Análise assistida por IA (Gemini): só com chave configurada e
+  // consentimento do aluno neste check-in. Apoio ao coach, nunca diagnóstico.
   if((m=p.match(/^\/api\/checkins\/(\d+)\/ai-analysis$/))&&method==="POST"){ if(!needCoach()) return;
     const checkin=db.prepare("SELECT * FROM checkins WHERE id=?").get(Number(m[1]));
     if(!checkin) return send(res,404,{error:"Check-in não encontrado"});
-    if(!AI_CONFIGURED) return send(res,409,{error:"Análise assistida não conectada. Para ativar, configure AI_PROVIDER e AI_API_KEY nas variáveis do Railway (veja o README). Nenhuma foto foi enviada para fora."});
+    if(!AI_CONFIGURED){ const e=aiNotConfiguredError();
+      return send(res,e.status,{error:e.error.replace("Nenhum dado saiu do app.","Nenhuma foto foi enviada para fora.")}); }
     if(!checkin.ai_consent) return send(res,403,{error:"Este aluno não autorizou o envio das fotos para um provedor de IA. Peça o consentimento dele no próximo check-in."});
-    return send(res,501,{error:`Provedor "${AI_PROVIDER}" configurado, mas a integração de análise ainda não foi ativada nesta versão. Nenhuma foto foi enviada. A decisão final é sempre do coach; IA é só apoio, nunca diagnóstico.`});
+    const prev=db.prepare("SELECT * FROM checkins WHERE student_id=? AND id<? ORDER BY id DESC LIMIT 1").get(checkin.student_id,checkin.id);
+    const poseLabel={front:"frente",side:"lado",back:"costas"};
+    const parts=[{text:`Você apoia o coach Felipe Medeiros na leitura de um check-in de consultoria online. Resuma as respostas, aponte mudanças visíveis nas fotos anexadas (frente/lado/costas, quando houver) em relação ao contexto e liste pontos para o coach revisar. Regras: nunca faça diagnóstico médico nem recomendação de tratamento; não estime percentual de gordura com precisão; seja breve e direto, em português; a revisão e a decisão final são sempre do coach.\n\n${checkinSummaryText(checkin,"Check-in atual")}${prev?`\n${checkinSummaryText(prev,"Check-in anterior (só respostas, sem fotos)")}`:""}`}];
+    for(const ph of db.prepare("SELECT * FROM checkin_photos WHERE checkin_id=? ORDER BY id").all(checkin.id)){
+      const full=path.join(UPLOAD_DIR,path.basename(ph.filename));
+      if(!fs.existsSync(full)) continue;
+      parts.push({text:`Foto: ${poseLabel[ph.pose]||ph.pose}.`});
+      parts.push({inline_data:{mime_type:ph.mime,data:fs.readFileSync(full).toString("base64")}});
+    }
+    try{
+      const analysis=await geminiGenerate(parts,2048);
+      return send(res,200,{analysis,warning:"Análise assistida por IA: apoio ao coach, nunca diagnóstico. A decisão final é do coach."});
+    }catch(e){ return send(res,e.status||502,{error:e.message}); }
   }
   if(p==="/api/student/messages"&&method==="GET"){ const a=needStudent(); if(!a) return;
     const asked=url.searchParams.get("student_id");
@@ -649,7 +762,7 @@ async function api(req,res,url){
     saveDietMeals(id,b.meals); return send(res,200,{ok:true}); }
 
   if(p==="/api/checkins"&&method==="GET"){ if(!needCoach()) return;
-    return send(res,200,{aiConfigured:AI_CONFIGURED,aiProvider:AI_CONFIGURED?AI_PROVIDER:null,
+    return send(res,200,{aiConfigured:AI_CONFIGURED,aiProvider:AI_CONFIGURED?"gemini":null,
       checkins:photosForCheckins(db.prepare("SELECT c.*,s.name student_name FROM checkins c JOIN students s ON s.id=c.student_id ORDER BY c.id DESC").all())}); }
   if((m=p.match(/^\/api\/checkins\/(\d+)\/feedback$/))&&method==="PUT"){ if(!needCoach()) return; const b=await body(req);
     db.prepare("UPDATE checkins SET feedback=?,feedback_at=CURRENT_TIMESTAMP WHERE id=?").run(str(b.feedback),Number(m[1])); return send(res,200,{ok:true}); }
@@ -702,25 +815,59 @@ async function api(req,res,url){
       try{ db.prepare(`UPDATE ${cfg.table} SET ${cfg.fields.map(f=>f+"=?").join(",")} WHERE id=?`).run(...vals,id); return send(res,200,{ok:true}); }
       catch(e){ return send(res,409,{error:"Registro já existe ou inválido"}); } }
   }
-  // ----- IA: acervo/metodologia do coach + rascunho (desligado por padrão) -----
+  // ----- IA (Gemini): acervo/metodologia do coach + rascunho -----
   if(p==="/api/ai-archive"&&method==="GET"){ if(!needCoach()) return;
-    return send(res,200,{aiConfigured:AI_CONFIGURED,aiProvider:AI_CONFIGURED?AI_PROVIDER:null,
+    return send(res,200,{aiConfigured:AI_CONFIGURED,aiProvider:AI_CONFIGURED?"gemini":null,aiModel:AI_CONFIGURED?AI_MODEL:null,
       items:db.prepare("SELECT id,title,kind,content,created_at FROM ai_archive ORDER BY id DESC").all()}); }
   if(p==="/api/ai-archive"&&method==="POST"){ if(!needCoach()) return; const b=await body(req,2e6);
     if(!str(b.title)||!strLong(b.content)) return send(res,400,{error:"Informe título e o texto do acervo/metodologia"});
     const kind=["treino","dieta","metodologia"].includes(b.kind)?b.kind:"metodologia";
     const id=db.prepare("INSERT INTO ai_archive(title,kind,content) VALUES(?,?,?)").run(str(b.title),kind,strLong(b.content)).lastInsertRowid;
     return send(res,201,{ok:true,id}); }
+  // Importar acervo: cola um texto grande (ex.: o modelo preenchido) e salva
+  // como itens, separando pelos títulos Markdown (# / ##) quando houver.
+  if(p==="/api/ai-archive/import"&&method==="POST"){ if(!needCoach()) return; const b=await body(req,2e6);
+    const raw=strLong(b.content).trim();
+    if(!raw) return send(res,400,{error:"Cole o texto do acervo para importar"});
+    const chunks=[];
+    let title=str(b.title)||"Acervo importado", buf=[];
+    const flush=()=>{ const content=buf.join("\n").trim();
+      if(content.length>=20) chunks.push({title:title.slice(0,200),content}); buf=[]; };
+    for(const line of raw.split(/\r?\n/)){
+      const h=line.match(/^#{1,2}\s+(.+)$/);
+      if(h){ flush(); title=h[1].trim(); } else buf.push(line);
+    }
+    flush();
+    if(!chunks.length) chunks.push({title:title.slice(0,200),content:raw});
+    const kindOf=t=>/dieta|aliment|refei/i.test(t)?"dieta":/treino|exerc/i.test(t)?"treino":"metodologia";
+    const ins=db.prepare("INSERT INTO ai_archive(title,kind,content) VALUES(?,?,?)");
+    db.exec("BEGIN");
+    try{ for(const ch of chunks.slice(0,100)) ins.run(ch.title,kindOf(ch.title),ch.content); db.exec("COMMIT"); }
+    catch(e){ db.exec("ROLLBACK"); throw e; }
+    return send(res,201,{ok:true,imported:Math.min(chunks.length,100)}); }
   if((m=p.match(/^\/api\/ai-archive\/(\d+)$/))&&method==="DELETE"){ if(!needCoach()) return;
     db.prepare("DELETE FROM ai_archive WHERE id=?").run(Number(m[1])); return send(res,200,{ok:true}); }
-  // Gerar rascunho de treino/dieta com IA: estrutura pronta, DESLIGADA sem
-  // provedor. Nunca gera texto falso, nunca envia ao aluno: no futuro, o
-  // resultado será só um rascunho para revisão/edição do coach.
+  // Gerar rascunho de treino/dieta com Gemini a partir do acervo. O resultado
+  // é só um rascunho para revisão/edição do coach, nunca envio ao aluno.
   if(p==="/api/ai-draft"&&method==="POST"){ if(!needCoach()) return; const b=await body(req,2e6);
     const kind=b.kind==="dieta"?"dieta":"treino";
-    const archiveCount=db.prepare("SELECT COUNT(*) n FROM ai_archive").get().n;
-    if(!AI_CONFIGURED) return send(res,409,{error:`IA de ${kind} ainda não conectada. Para ativar, escolha um provedor (recomendado: Gemini 2.5 Flash-Lite no plano pago) e configure AI_PROVIDER e AI_API_KEY nas variáveis do Railway. Nenhum dado saiu do app. Acervo registrado até agora: ${archiveCount} texto(s).`,archiveCount});
-    return send(res,501,{error:`Provedor "${AI_PROVIDER}" configurado, mas a geração de rascunho de ${kind} ainda não foi ativada nesta versão. Nenhum dado foi enviado. Quando ativada, o resultado será só um rascunho para revisão do coach, nunca envio automático ao aluno.`,archiveCount});
+    const instructions=String(b.instructions??b.context??"");
+    if(instructions.length>4000) return send(res,400,{error:"Instruções muito longas (máx. 4.000 caracteres). Resuma o pedido."});
+    let student=null;
+    if(b.student_id){
+      student=db.prepare("SELECT id,name,plan,has_diet FROM students WHERE id=?").get(num(b.student_id));
+      if(!student) return send(res,404,{error:"Aluno não encontrado"});
+    }
+    if(kind==="dieta"&&student&&student.has_diet===0)
+      return send(res,400,{error:`${student.name} é aluno Só treino: não gero rascunho de dieta para ele. Se o serviço mudou, ajuste na ficha do aluno.`});
+    const {prompt,archiveCount}=aiDraftPrompt(kind,student,instructions.trim());
+    if(!AI_CONFIGURED){ const e=aiNotConfiguredError();
+      return send(res,e.status,{error:`${e.error} Acervo registrado até agora: ${archiveCount} texto(s).`,archiveCount}); }
+    try{
+      const draft=await geminiGenerate([{text:prompt}],8192);
+      return send(res,200,{draft,kind,archiveCount,
+        warning:"Rascunho gerado por IA a partir do seu acervo. Revise e edite antes de montar para o aluno — nada foi enviado automaticamente."});
+    }catch(e){ return send(res,e.status||502,{error:e.message,archiveCount}); }
   }
   if(p==="/api/settings"&&method==="GET"){ if(!needCoach()) return;
     const o={}; for(const r of db.prepare("SELECT * FROM settings").all()) o[r.key]=r.value; return send(res,200,{settings:o}); }

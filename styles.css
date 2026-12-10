@@ -117,3 +117,6 @@ details{margin:10px 0}summary{cursor:pointer;font-weight:700;padding:8px 0}
 .chip.mini{padding:6px 11px;font-size:12px}
 .chip.mini:disabled{opacity:.55;cursor:wait}
 .save-status{color:#a8a8ad;font-size:12px;font-weight:700}
+
+/* Rascunho da IA (aba IA / Acervo): texto puro, sem HTML do modelo. */
+.draft-result{background:#101012;border:1px solid #29292e;border-radius:12px;padding:14px;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.55;max-height:65vh;overflow-y:auto}

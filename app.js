@@ -195,7 +195,7 @@ function aiAreaHtml(x,configured){
   return `<div class="phase"><b>Análise assistida (IA)</b>
   <p class="muted">${configured
     ? "Apoio ao coach: resumir as respostas e apontar mudanças visíveis entre as fotos e pontos para revisão. Nunca é diagnóstico; a revisão e a decisão final são do coach."
-    : "Ainda não conectada. Para ativar, o coach precisa conectar um provedor de IA nas variáveis do Railway (AI_PROVIDER e AI_API_KEY). Sem isso, nenhuma foto sai do app."}
+    : "Ainda não conectada. Para ativar, configure AI_PROVIDER=gemini e AI_API_KEY nas variáveis do Railway. Sem isso, nenhuma foto sai do app."}
   ${x.ai_consent?"":"<br>Este aluno não autorizou o envio das fotos para um provedor de IA."}</p>
   <button type="button" class="small ghost" data-ai="${x.id}">Análise assistida</button>
   <p class="muted" data-ai-result="${x.id}"></p></div>`;
@@ -623,11 +623,24 @@ async function aiView(c){
   const d=await api("/api/ai-archive");
   c.innerHTML=`<div class="card"><h3>IA / Acervo e metodologia</h3>
   <p class="muted">${d.aiConfigured
-    ? "Provedor configurado nas variáveis do Railway, mas a geração de rascunho ainda não foi ativada nesta versão. Nenhum dado é enviado."
-    : "IA ainda não conectada: sem AI_PROVIDER e AI_API_KEY no Railway, nenhum dado sai do app. Recomendado quando ativar: Gemini 2.5 Flash-Lite no plano pago."}
-  Quando ativada, a IA gera só um <b>rascunho</b> de treino/dieta para revisão e edição do coach — nunca envia automaticamente ao aluno.</p></div>
+    ? `Gemini conectado (${esc(d.aiModel||"gemini-2.5-flash-lite")}). A IA gera só um <b>rascunho</b> de treino/dieta a partir do seu acervo, para você revisar e editar — <b>nada é enviado ao aluno automaticamente</b>.`
+    : "IA ainda não conectada: crie uma chave no Google AI Studio e configure AI_PROVIDER=gemini e AI_API_KEY nas variáveis do Railway (nunca no chat nem no GitHub). Sem isso, nenhum dado sai do app."}</p></div>
+  <div class="card"><h3>Gerar rascunho com IA</h3>
+  <p class="muted">Rascunho no seu estilo, usando o acervo abaixo e só exercícios/alimentos dos bancos do app. Revise antes de montar para o aluno.</p>
+  <form id="df2"><label>Tipo de rascunho</label><select name="kind"><option value="treino">Treino</option><option value="dieta">Dieta</option></select>
+  <label>Aluno (opcional)</label><select name="student_id"><option value="">—</option>${STUDENTS.map(s=>`<option value="${s.id}">${esc(s.name)}${s.has_diet===0?" (Só treino)":""}</option>`).join("")}</select>
+  <label>Instruções</label><textarea name="instructions" rows="4" maxlength="4000" placeholder="Ex.: aluno intermediário, foco em quadríceps, 4x por semana"></textarea>
+  <button id="draft-btn">Gerar rascunho com IA</button></form>
+  <div id="draft-box" hidden><p class="muted" id="draft-warning"></p>
+  <div class="draft-result" id="draft-result"></div>
+  <div class="row"><button type="button" class="small" id="draft-copy">Copiar rascunho</button></div></div>
+  <p class="muted" id="draft-error"></p></div>
+  <div class="card"><h3>Importar acervo</h3>
+  <p class="muted">Cole o texto grande do seu acervo/metodologia de uma vez (pode ser o modelo preenchido inteiro). Ele é salvo em itens, separados pelos títulos.</p>
+  <form id="impf"><label>Texto do acervo</label><textarea name="content" rows="8" required placeholder="Cole aqui o acervo completo"></textarea>
+  <button>Importar acervo</button></form></div>
   <div class="card"><h3>Registrar acervo / metodologia</h3>
-  <p class="muted">Cole aqui treinos e dietas de referência e textos da sua metodologia. Ficam salvos no app para a IA usar como base quando for ativada.</p>
+  <p class="muted">Ou registre um texto por vez: treino/dieta de referência ou metodologia.</p>
   <form id="af"><label>Título</label><input name="title" required placeholder="Ex.: Treino de inferiores — modelo">
   <label>Tipo</label><select name="kind"><option value="treino">Treino de referência</option>
   <option value="dieta">Dieta de referência</option><option value="metodologia">Metodologia</option></select>
@@ -636,17 +649,24 @@ async function aiView(c){
   <div class="card"><h3>Acervo registrado (${d.items.length})</h3>
   ${d.items.length?d.items.map(i=>`<div class="phase"><b>${esc(i.title)}</b> <span class="badge">${esc(i.kind)}</span>
   <p class="muted">${esc(i.content.slice(0,300))}${i.content.length>300?"…":""}</p>
-  <button type="button" class="small danger" data-aidel="${i.id}">Excluir</button></div>`).join(""):"<p class='muted'>Nenhum texto registrado ainda.</p>"}</div>
-  <div class="card"><h3>Gerar rascunho com IA</h3>
-  <form id="df2"><label>Tipo de rascunho</label><select name="kind"><option value="treino">Treino</option><option value="dieta">Dieta</option></select>
-  <label>Aluno (opcional)</label><select name="student_id"><option value="">—</option>${STUDENTS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
-  <label>Contexto / pedido</label><textarea name="context" rows="4" placeholder="Ex.: aluno intermediário, foco em quadríceps, 4x por semana"></textarea>
-  <button>Gerar rascunho com IA</button><p class="muted" id="draft-result"></p></form></div>`;
+  <button type="button" class="small danger" data-aidel="${i.id}">Excluir</button></div>`).join(""):"<p class='muted'>Nenhum texto registrado ainda. Importe o acervo acima para a IA montar no seu estilo.</p>"}</div>`;
   $("#af").onsubmit=async e=>{e.preventDefault();try{await api("/api/ai-archive",{method:"POST",body:fd(e.target)});toast("Salvo no acervo");aiView(c);}catch(err){toast(err.message);}};
+  $("#impf").onsubmit=async e=>{e.preventDefault();try{const r=await api("/api/ai-archive/import",{method:"POST",body:fd(e.target)});toast(`Acervo importado: ${r.imported} item(ns)`);aiView(c);}catch(err){toast(err.message);}};
   c.querySelectorAll("[data-aidel]").forEach(b=>b.onclick=async()=>{await api(`/api/ai-archive/${b.dataset.aidel}`,{method:"DELETE"});aiView(c);});
-  $("#df2").onsubmit=async e=>{e.preventDefault();const out=$("#draft-result");out.textContent="Verificando...";
-    try{const r=await api("/api/ai-draft",{method:"POST",body:fd(e.target)});out.textContent=r.draft||"Sem rascunho.";}
-    catch(err){out.textContent=err.message;}};
+  let lastDraft="";
+  $("#draft-copy").onclick=async()=>{
+    try{await navigator.clipboard.writeText(lastDraft);toast("Rascunho copiado");}
+    catch{const ta=document.createElement("textarea");ta.value=lastDraft;document.body.appendChild(ta);ta.select();
+      try{document.execCommand("copy");toast("Rascunho copiado");}catch{toast("Não consegui copiar; selecione o texto manualmente");}
+      ta.remove();}};
+  $("#df2").onsubmit=async e=>{e.preventDefault();
+    const btn=$("#draft-btn"),box=$("#draft-box"),out=$("#draft-result"),warn=$("#draft-warning"),errBox=$("#draft-error");
+    btn.disabled=true;btn.textContent="Gerando rascunho...";errBox.textContent="";
+    try{const r=await api("/api/ai-draft",{method:"POST",body:fd(e.target)});
+      lastDraft=r.draft||"";warn.textContent=r.warning||"Rascunho para revisão do coach.";
+      out.textContent=lastDraft||"Sem rascunho.";box.hidden=false;}
+    catch(err){box.hidden=true;errBox.textContent=err.message;}
+    btn.disabled=false;btn.textContent="Gerar rascunho com IA";};
 }
 async function paymentsView(c,onlyDue){
   await loadStudents(); let items=(await api("/api/payments")).items;
