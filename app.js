@@ -177,8 +177,12 @@ async function coachView(section,edit){
   const c=$("#content");
   try{
     if(section==="dashboard"){const d=await api("/api/dashboard");
-      c.innerHTML=`<div class="grid">${[["Alunos ativos",d.students],["Check-ins sem feedback",d.pendingCheckins],["Pagamentos pendentes",d.pendingPayments],["Vencidos",d.overduePayments],["Recebido no mês",money(d.receivedMonth)],["Mensagens não lidas",d.unreadMessages||0],["Alimentos no banco",d.foods],["Exercícios no banco",d.exercises]].map(([l,v])=>`<div class="card"><div class="muted">${l}</div><h2>${v}</h2></div>`).join("")}</div>
-      <div class="card"><h3>Ranking (top 5)</h3>${rankingTable(d.ranking)}</div>`;}
+      // Cards clicáveis: cada métrica leva à seção onde ela é resolvida.
+      // Alimentos vai para Dietas (o banco aparece inline no montador).
+      const cards=[["Alunos ativos",d.students,"students"],["Check-ins sem feedback",d.pendingCheckins,"checkins"],["Pagamentos pendentes",d.pendingPayments,"payments"],["Vencidos",d.overduePayments,"due"],["Recebido no mês",money(d.receivedMonth),"payments"],["Mensagens não lidas",d.unreadMessages||0,"messages"],["Alimentos no banco",d.foods,"diets"],["Exercícios no banco",d.exercises,"exercises"]];
+      c.innerHTML=`<div class="grid">${cards.map(([l,v,goto])=>`<button type="button" class="card metric-link" data-goto="${goto}" aria-label="${l}: abrir seção correspondente"><span class="muted">${l}</span><h2>${v}</h2></button>`).join("")}</div>
+      <div class="card"><h3>Ranking (top 5)</h3>${rankingTable(d.ranking)}</div>`;
+      c.querySelectorAll("[data-goto]").forEach(b=>b.onclick=()=>coachView(b.dataset.goto));}
     else if(section==="students") await studentsView(c);
     else if(section==="workouts") await builderView(c,"workout",edit);
     else if(section==="diets") await builderView(c,"diet",edit);
@@ -201,9 +205,16 @@ async function coachView(section,edit){
       $("#sf").onsubmit=async e=>{e.preventDefault();await api("/api/settings",{method:"PUT",body:{settings:fd(e.target)}});toast("Ajustes salvos");};}
   }catch(err){c.innerHTML=`<p>${esc(err.message)}</p>`;}
 }
+// Volume curto para caber no celular: 14067 -> "14k kg", 1400 -> "1,4k kg".
+const shortVolume=v=>{const n=Math.round(Number(v)||0);
+  if(n<1000) return `${n} kg`;
+  const k=n/1000; return `${(k>=10?Math.round(k):k.toFixed(1).replace(".",",").replace(",0",""))}k kg`;};
 function rankingTable(r){ if(!r?.length) return "<p class='muted'>Sem alunos ativos ainda.</p>";
-  return `<table><tr><th>#</th><th>Aluno</th><th>Pontos</th><th>Estrelas</th><th>Treinos</th><th>Check-ins</th><th>Volume</th></tr>
-  ${r.map(x=>`<tr><td>${x.position}º</td><td>${esc(x.name)}</td><td>${x.points}</td><td class="stars">${"★".repeat(x.stars)}${"☆".repeat(5-x.stars)}</td><td>${x.workout_days} dias</td><td>${x.checkins}</td><td>${Math.round(x.volume)} kg</td></tr>`).join("")}</table>`;}
+  // Cabeçalhos/valores com versão curta no celular (CSS .rank-full/.rank-short),
+  // para a tabela caber inteira sem rolagem horizontal nem corte.
+  const head=(full,short)=>`<span class="rank-full">${full}</span><span class="rank-short">${short}</span>`;
+  return `<table class="ranking"><thead><tr><th class="rank-pos">#</th><th class="rank-name">Aluno</th><th>${head("Pontos","Pts")}</th><th>${head("Estrelas","Estrel.")}</th><th>${head("Treinos","Trein.")}</th><th>${head("Check-ins","Check")}</th><th>${head("Volume","Vol.")}</th></tr></thead><tbody>
+  ${r.map(x=>`<tr><td class="rank-pos">${x.position}º</td><td class="rank-name" title="${esc(x.name)}">${esc(x.name)}</td><td>${x.points}</td><td class="stars">${"★".repeat(x.stars)}${"☆".repeat(5-x.stars)}</td><td><span class="rank-full">${x.workout_days} dias</span><span class="rank-short">${x.workout_days}</span></td><td>${x.checkins}</td><td title="${Math.round(x.volume)} kg"><span class="rank-full">${Math.round(x.volume)} kg</span><span class="rank-short">${shortVolume(x.volume)}</span></td></tr>`).join("")}</tbody></table>`;}
 function checkinHtml(x){return `<p class="muted">Peso jejum: ${x.weight_prev??"-"} → ${x.weight_now??"-"} kg · Adesão dieta+treino: ${x.adherence??"-"}/10 ${x.adherence_reason?"("+esc(x.adherence_reason)+")":""}
  · Refeição livre: ${x.free_meal?esc(x.free_meal_what||"sim"):"não"} · Fome: ${x.hunger??"-"}/10 · Digestivo: ${x.digestive?esc(x.digestive_meal||"sim"):"não"}
  · Sono: ${x.sleep_hours??"-"}h (qualidade ${x.sleep_quality??"-"}/5) · Pump ${x.pump??"-"}/5 · Energia ${x.energy??"-"}/5 · Força ${x.strength??"-"}/5 · Recuperação ${x.recovery??"-"}/5</p>
@@ -842,13 +853,26 @@ async function studentMessagesView(c){
 
 const STUDENT_NAV=[["treino","Meu treino"],["dieta","Minha dieta"],["checkin","Check-in"],["feedbacks","Feedbacks"],["mensagens","Fale com o Medeiros"],["evolucao","Evolução"],["ranking","Ranking"]];
 async function studentView(section){
-  const nav=ME?.has_diet===0?STUDENT_NAV.filter(n=>n[0]!=="dieta"):STUDENT_NAV;
-  if(section==="dieta"&&ME?.has_diet===0) section="treino";
+  // Botões "Meu treino"/"Minha dieta" só aparecem com conteúdo PUBLICADO
+  // montado (rascunho não conta; o servidor só entrega publicados e, para
+  // aluno Só treino, nem entrega dieta). Busca os dados antes de montar a
+  // navegação para não mostrar botão que não deveria existir.
+  let d=null;
+  try{ d=await api("/api/student/area"); }catch(err){
+    const nav=STUDENT_NAV.filter(n=>n[0]!=="treino"&&n[0]!=="dieta");
+    shell("Área do aluno",nav,section);
+    $("#content").innerHTML=`<p>${esc(err.message)}</p>`; return;
+  }
+  const hasWorkout=(d.workouts||[]).length>0;
+  const hasDiet=ME?.has_diet!==0&&(d.diets||[]).length>0;
+  const nav=STUDENT_NAV.filter(([k])=>(k!=="treino"||hasWorkout)&&(k!=="dieta"||hasDiet));
+  // Seção pedida sem conteúdo publicado (ou inexistente) cai para a primeira
+  // disponível: treino, dieta, check-in...
+  if(!nav.some(n=>n[0]===section)) section=nav[0][0];
   shell(nav.find(n=>n[0]===section)?.[1]||"Área do aluno",nav,section);
   const c=$("#content");
   try{
     if(section==="mensagens"){ await studentMessagesView(c); return; }
-    const d=await api("/api/student/area");
     if(section==="treino"){
       if(!d.workouts.length){c.innerHTML="<div class='card'>Seu coach ainda não enviou treino.</div>";}
       else{

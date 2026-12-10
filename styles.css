@@ -126,3 +126,29 @@ details{margin:10px 0}summary{cursor:pointer;font-weight:700;padding:8px 0}
 .phase.is-draft{border-color:#fff}
 .draft-actions{margin-top:10px}
 .draft-banner{background:#101012;border:1px solid #fff;border-radius:12px;padding:12px;margin:10px 0;font-size:14px;line-height:1.5}
+
+/* Cards de Métricas clicáveis (levam à seção correspondente). */
+.metric-link{display:block;width:100%;background:#141416;color:#f2f2f2;border:1px solid #29292e;text-align:left;font:inherit;font-weight:400;cursor:pointer}
+.metric-link h2{margin:8px 0}
+.metric-link:hover,.metric-link:active{background:#1b1b1f;border-color:#4a4a52}
+
+/* Ranking compacto: cabe inteiro no celular, sem rolagem nem corte. */
+.rank-short{display:none}
+table.ranking td.rank-name,table.ranking th.rank-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(max-width:640px){
+  .main{padding:12px}
+  .rank-full{display:none}
+  .rank-short{display:inline}
+  table.ranking{table-layout:fixed}
+  table.ranking td,table.ranking th{padding:7px 3px;font-size:12px;white-space:nowrap}
+  table.ranking th{font-size:11px}
+  table.ranking th:nth-child(1){width:8%}
+  table.ranking th:nth-child(2){width:24%}
+  table.ranking th:nth-child(3){width:11%}
+  table.ranking th:nth-child(4){width:20%}
+  table.ranking th:nth-child(5){width:11%}
+  table.ranking th:nth-child(6){width:11%}
+  table.ranking th:nth-child(7){width:15%}
+  table.ranking .rank-name{max-width:none}
+  table.ranking .stars{letter-spacing:0;font-size:11px}
+}
