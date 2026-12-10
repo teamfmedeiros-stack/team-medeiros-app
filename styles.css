@@ -7,22 +7,21 @@ label{font-size:13px;color:#c9c9c9}.card{background:#141416;border:1px solid #29
 .layout{display:flex;min-height:100vh}.side{width:240px;background:#101012;border-right:1px solid #29292e;padding:18px;position:sticky;top:0;height:100vh;overflow:auto}
 .side img{width:100%;height:auto;object-fit:contain;border-radius:12px;margin-bottom:16px}.side button{display:block;width:100%;text-align:left;background:transparent;color:#eee;margin:4px 0;padding:10px 12px}
 .side button.active{background:#fff;color:#111}.main{flex:1;padding:24px;max-width:1150px;margin:0 auto;width:100%}
-.login-wrap{min-height:100vh;display:grid;place-items:center;padding:20px 14px;background:radial-gradient(720px 420px at 50% -80px,rgba(255,255,255,.14),transparent 65%),radial-gradient(900px 600px at 50% 115%,rgba(255,255,255,.06),transparent 60%),linear-gradient(180deg,#101012 0%,#0a0a0b 55%,#060607 100%)}
-.login{width:100%;max-width:360px;text-align:center}
-.login-logo{width:min(260px,82vw);height:auto;object-fit:contain;border-radius:14px;margin:0 auto 12px;display:block;box-shadow:0 12px 34px rgba(0,0,0,.5)}
-.login-card{text-align:left;margin:0;padding:16px;border-radius:16px;background:rgba(20,20,22,.92);box-shadow:0 24px 60px rgba(0,0,0,.45)}
-.login-card h1{font-size:19px;margin:14px 0 12px}
-.login-state{margin:-6px 0 12px;font-size:13px}
-.login-card label{font-size:12.5px}.login-card input{padding:9px 10px;margin:3px 0 10px}
+.login-wrap{min-height:100vh;display:grid;place-items:center;padding:16px 14px;background:radial-gradient(720px 420px at 50% -80px,rgba(255,255,255,.14),transparent 65%),radial-gradient(900px 600px at 50% 115%,rgba(255,255,255,.06),transparent 60%),linear-gradient(180deg,#101012 0%,#0a0a0b 55%,#060607 100%)}
+.login{width:100%;max-width:340px;text-align:center}
+.login-logo{width:min(300px,86vw);height:auto;object-fit:contain;border-radius:14px;margin:0 auto 10px;display:block;box-shadow:0 12px 34px rgba(0,0,0,.5)}
+.login-card{text-align:left;margin:0;padding:14px;border-radius:16px;background:rgba(20,20,22,.92);box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.login-card h1{font-size:17px;margin:11px 0 10px}
+.login-state{margin:-4px 0 10px;font-size:12.5px}
+.login-card label{font-size:12px}.login-card input{padding:8px 10px;margin:3px 0 9px}
 .login-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:#101012;border:1px solid #34343a;border-radius:999px;padding:4px}
-.login-tabs button{background:transparent;color:#a8a8ad;border-radius:999px;padding:8px 6px;font-size:13px}
+.login-tabs button{background:transparent;color:#a8a8ad;border-radius:999px;padding:7px 6px;font-size:12.5px}
 .login-tabs button.active{background:#fff;color:#111}
-.login-submit{width:100%;padding:10px 14px;margin-top:2px}
-.login-forgot{text-align:center;margin:12px 0 0;font-size:13px}
-.login-note{background:#101012;border:1px solid #29292e;border-radius:12px;padding:10px 12px;line-height:1.45;margin:0;font-size:14px}
+.login-submit{width:100%;padding:9px 14px;margin-top:1px}
+.login-note{background:#101012;border:1px solid #29292e;border-radius:12px;padding:9px 11px;line-height:1.4;margin:0;font-size:13px}
 .login-card input:focus{border-color:#fff;outline:none}
 button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible{outline:2px solid #fff;outline-offset:2px}
-@media(max-width:560px){.login-wrap{padding:16px 12px;align-items:start}.login{max-width:340px}.login-logo{width:min(220px,78vw);margin-bottom:10px}.login-card{padding:14px}.login-card h1{font-size:18px}.login-tabs button{font-size:12.5px;padding:8px 4px}}
+@media(max-width:560px){.login-wrap{padding:14px 12px;align-items:start}.login{max-width:320px}.login-logo{width:min(250px,82vw);margin-bottom:9px}.login-card{padding:12px}.login-card h1{font-size:16px;margin:10px 0 9px}.login-tabs button{font-size:12px;padding:7px 4px}}
 .muted{color:#a8a8ad;font-size:14px}.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}.spacer{flex:1}
 table{width:100%;border-collapse:collapse}td,th{padding:9px;border-bottom:1px solid #29292e;text-align:left;font-size:14px}
 .badge{display:inline-block;background:#26262b;border:1px solid #3a3a3f;border-radius:999px;padding:3px 10px;font-size:12px}

@@ -81,14 +81,6 @@ function loginView(hasCoach,area="coach",values={}){
   <label for="login-password">Senha</label><input id="login-password" name="password" type="password" required autocomplete="${hasCoach?"current-password":"new-password"}" value="${esc(values.password||"")}">
   <button class="login-submit">${hasCoach?"Entrar":"Criar e entrar"}</button></form>`
   :`<p class="login-note">Acesso ainda não liberado pelo treinador.</p>`}
-  ${hasCoach&&isCoach?`<p class="login-forgot"><a href="#" id="forgot" class="muted">Esqueci a senha do coach</a></p>
-  <form id="reset" hidden>
-  <p class="muted">Redefinição só do coach, com o código definido no Railway (variável COACH_RESET_CODE). Não há recuperação por e-mail.</p>
-  <label for="reset-username">Usuário do coach</label><input id="reset-username" name="username" required autocomplete="username">
-  <label for="reset-code">Código de redefinição</label><input id="reset-code" name="code" type="password" required autocomplete="off">
-  <label for="reset-password">Nova senha</label><input id="reset-password" name="newPassword" type="password" required autocomplete="new-password">
-  <button class="login-submit">Redefinir senha do coach</button>
-  <p class="muted" id="resetmsg"></p></form>`:""}
   </div></div></div>`;
   document.querySelectorAll("[data-area]").forEach(b=>b.onclick=()=>{
     const form=$("#f");
@@ -98,14 +90,6 @@ function loginView(hasCoach,area="coach",values={}){
   if(form) form.onsubmit=async e=>{e.preventDefault();
     try{await api(hasCoach?"/api/login":"/api/setup",{method:"POST",body:{...fd(e.target),role:isCoach?"coach":"student"}});boot();}
     catch(err){toast(err.message);}};
-  if(hasCoach&&isCoach){
-    $("#forgot").onclick=e=>{e.preventDefault();const r=$("#reset");r.hidden=!r.hidden;};
-    $("#reset").onsubmit=async e=>{e.preventDefault();const msg=$("#resetmsg");msg.textContent="";
-      try{await api("/api/coach-reset-password",{method:"POST",body:fd(e.target)});
-        e.target.reset();
-        msg.textContent="Senha redefinida. Entre com a nova senha e apague a variável COACH_RESET_CODE do Railway (depois faça um novo deploy).";
-      }catch(err){msg.textContent=err.message;}};
-  }
 }
 async function logout(){await api("/api/logout",{method:"POST"});ME=null;boot();}
 function shell(title,items,active,content){
