@@ -105,3 +105,15 @@ details{margin:10px 0}summary{cursor:pointer;font-weight:700;padding:8px 0}
 .metric-card h3{font-size:28px;margin:6px 0}
 .alert-badge{display:inline-block;background:#3a1414;color:#ffb4b4;border:1px solid #6b2222;border-radius:999px;padding:4px 12px;font-weight:700}
 .warn{color:#ffd54a}
+
+.flow-section{border-top:1px solid #29292e;margin-top:18px;padding-top:6px}
+.flow-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.flow-head h4{margin:10px 0}
+.flow-label{margin:8px 0 4px}
+.existing-panel{background:#101012;border:1px solid #29292e;border-radius:14px;padding:12px;margin:6px 0 14px}
+.existing-panel h4{margin:4px 0}
+.workout-summary,.diet-summary{margin:8px 0}
+.day-chips{gap:6px}
+.chip.mini{padding:6px 11px;font-size:12px}
+.chip.mini:disabled{opacity:.55;cursor:wait}
+.save-status{color:#a8a8ad;font-size:12px;font-weight:700}

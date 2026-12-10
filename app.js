@@ -52,6 +52,52 @@ function weekBarHtml(workouts,selectedDay,clickable){
     return `<${clickable?"button type=\"button\"":"div"} class="weekday${d===today?" today":""}${d===selectedDay?" selected":""}${ws.length?"":" rest"}" ${clickable?`data-weekday="${d}"`:""}>
       <b>${label}</b><span>${txt}</span>${d===today?'<small>hoje</small>':""}</${clickable?"button":"div"}>`;}).join("")}</div>`;
 }
+
+const weekdayText=w=>{const days=parseWeekdays(w?.weekdays);return days.length?days.map(d=>WEEKDAYS.find(x=>x[0]===d)?.[1]).filter(Boolean).join(" · "):"Sem dias marcados";};
+const workoutGroups=w=>[...new Set((w?.exercises||[]).map(e=>String(e.muscle_group||"").trim()).filter(Boolean))];
+function workoutDayChipsHtml(w){
+  const days=parseWeekdays(w.weekdays);
+  return `<div class="row day-chips" aria-label="Dias de ${esc(w.title)}">${WEEKDAYS.map(([d,l])=>`<button type="button" class="chip mini${days.includes(d)?" selected":""}" data-workout-day="${w.id}" data-day="${d}" aria-pressed="${days.includes(d)}">${l}</button>`).join("")}<span class="save-status" data-days-status="${w.id}"></span></div>`;
+}
+function workoutSummaryHtml(w,currentId){
+  const groups=workoutGroups(w);
+  return `<div class="phase workout-summary" data-workout-summary="${w.id}">
+    <div class="flow-head"><div><b>${esc(w.title)}</b>${w.day_label?` <span class="muted">${esc(w.day_label)}</span>`:""}
+    <div class="muted">${groups.length?esc(groups.join(" · "))+" · ":""}${w.exercises?.length||0} exercício(s) · Dias: <span data-days-text="${w.id}">${weekdayText(w)}</span></div></div>
+    <button type="button" class="small" data-edit-workout="${w.id}" ${Number(currentId)===Number(w.id)?"disabled":""}>${Number(currentId)===Number(w.id)?"Editando agora":"Editar"}</button></div>
+    <p class="muted flow-label">Dias deste treino — toque para salvar:</p>${workoutDayChipsHtml(w)}
+  </div>`;
+}
+function dietSummaryHtml(x,currentId){
+  return `<div class="phase diet-summary"><div class="flow-head"><div><b>${esc(x.title)}</b>${x.day_type?` <span class="muted">${esc(x.day_type)}</span>`:""} <span class="badge">v${x.version}</span>
+  <div class="muted">${Math.round(x.totals?.kcal||0)} kcal · P ${Math.round(x.totals?.protein||0)}g · C ${Math.round(x.totals?.carbs||0)}g · G ${Math.round(x.totals?.fat||0)}g</div></div>
+  <button type="button" class="small" data-edit-diet="${x.id}" ${Number(currentId)===Number(x.id)?"disabled":""}>${Number(currentId)===Number(x.id)?"Editando agora":"Editar"}</button></div>
+  ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}</div>`;
+}
+// Chips de dias na ficha/montador: salvam na hora só os dias daquele treino,
+// sem abrir a edição completa e sem tocar nos logs do aluno.
+function bindWorkoutDayChips(root,workouts,onChange){
+  root.querySelectorAll("[data-workout-day]").forEach(btn=>btn.onclick=async()=>{
+    const w=workouts.find(x=>Number(x.id)===Number(btn.dataset.workoutDay)); if(!w) return;
+    const day=Number(btn.dataset.day), before=parseWeekdays(w.weekdays);
+    const next=before.includes(day)?before.filter(d=>d!==day):[...before,day].sort((a,b)=>a-b);
+    const status=root.querySelector(`[data-days-status="${w.id}"]`);
+    btn.disabled=true; if(status)status.textContent="Salvando…";
+    try{
+      const r=await api(`/api/workouts/${w.id}/weekdays`,{method:"PUT",body:{weekdays:next}});
+      w.weekdays=r.weekdays;
+      root.querySelectorAll(`[data-workout-day="${w.id}"]`).forEach(ch=>{
+        const on=parseWeekdays(w.weekdays).includes(Number(ch.dataset.day));
+        ch.classList.toggle("selected",on); ch.setAttribute("aria-pressed",on);});
+      root.querySelectorAll(`[data-days-text="${w.id}"]`).forEach(el=>el.textContent=weekdayText(w));
+      if(status)status.textContent="Dias salvos ✓";
+      if(onChange)onChange(w);
+    }catch(err){
+      if(status)status.textContent="Não salvou";
+      toast(err.message);
+    }finally{btn.disabled=false;}
+  });
+}
 function toast(m){const t=$("#toast");t.textContent=m;t.style.display="block";setTimeout(()=>t.style.display="none",3200);}
 async function api(path,opts={}){const r=await fetch(path,{headers:{"Content-Type":"application/json"},...opts,body:opts.body?JSON.stringify(opts.body):undefined});
   const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||"Erro"); return d;}
@@ -193,19 +239,29 @@ async function studentDetail(c,id){
   <select name="status"><option ${s.status==="ativo"?"selected":""}>ativo</option><option ${s.status==="inativo"?"selected":""}>inativo</option></select></div></div>
   <input type="hidden" name="phone" value="${esc(s.phone)}"><input type="hidden" name="email" value="${esc(s.email)}"><input type="hidden" name="notes" value="${esc(s.notes)}">
   <button class="small">Salvar ficha</button></form>
-  <h4>Treinos</h4>${weekBarHtml(d.workouts,null,false)}${d.workouts.map(w=>`<p><b>${esc(w.title)}</b> ${esc(w.day_label)} — ${w.exercises.length} exercícios
-  <button type="button" class="small" data-edit-workout="${w.id}">Editar / ajustar treino</button></p>
-  <ul>${w.exercises.map(e=>`<li>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>${e.method?` · <b>Método:</b> ${esc(e.method)}`:""}${e.notes?` · <b>Obs.:</b> ${esc(e.notes)}`:""}${e.video_url?` · <a class="btnlink" href="${esc(e.video_url)}" target="_blank" rel="noopener">Ver vídeo da execução</a>`:""}</li>`).join("")}</ul>`).join("")||"<p class='muted'>Nenhum.</p>"}
-  <h4>Dietas / histórico</h4>${d.diets.map(x=>`<p><b>${esc(x.title)}</b> ${esc(x.day_type)} v${x.version} — ${x.totals.kcal} kcal · P ${x.totals.protein}g · C ${x.totals.carbs}g · G ${x.totals.fat}g · Fibra ${x.totals.fiber||0}g · Sódio ${Math.round(x.totals.sodium||0)}mg</p>
-  ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}`).join("")||"<p class='muted'>Nenhuma.</p>"}
+  <div class="flow-section"><div class="flow-head"><h4>Treinos</h4>
+  <button type="button" data-new-workout>+ Continuar montagem / Novo treino</button></div>
+  <p class="muted">Divisão atual da semana. Monte o próximo grupamento sem apagar o que já existe e ajuste os dias de cada treino nos botões SEG–DOM.</p>
+  <div id="student-weekbar">${weekBarHtml(d.workouts,null,false)}</div>
+  ${d.workouts.length?d.workouts.map(w=>`${workoutSummaryHtml(w)}
+  <details><summary>Ver exercícios de ${esc(w.title)}</summary><ul>${w.exercises.map(e=>`<li>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>${e.method?` · <b>Método:</b> ${esc(e.method)}`:""}${e.notes?` · <b>Obs.:</b> ${esc(e.notes)}`:""}${e.video_url?` · <a class="btnlink" href="${esc(e.video_url)}" target="_blank" rel="noopener">Ver vídeo da execução</a>`:""}</li>`).join("")}</ul></details>`).join(""):"<p class='muted'>Nenhum treino montado ainda.</p>"}</div>
+  <div class="flow-section"><div class="flow-head"><h4>Dieta</h4>
+  <button type="button" data-new-diet>+ Continuar montagem / Nova dieta</button></div>
+  ${s.has_diet===0?'<p class="muted">Aluno <b>Só treino</b>: você pode preparar/editar aqui na ficha, mas a dieta não aparece na área do aluno enquanto o serviço estiver assim.</p>':""}
+  ${d.diets.length?d.diets.map(x=>dietSummaryHtml(x)).join(""):"<p class='muted'>Nenhuma dieta montada ainda.</p>"}</div>
   ${metricsHtml(d.metrics)}
   <h4>Volume load evolutivo</h4>${volumeChart(d.volumeSeries)}${volumeByGroupHtml(d.volumeByGroup)}
   <h4>Check-ins</h4>${d.checkins.map(x=>`<div>${checkinHtml(x)}${aiAreaHtml(x,d.aiConfigured)}</div>`).join("")||"<p class='muted'>Nenhum.</p>"}
   <h4>Financeiro</h4>${d.payments.map(p=>`<p>${esc(p.description)} — ${money(p.amount)} · vence ${fmtDate(p.due_date)} · ${esc(p.status)}</p>`).join("")||"<p class='muted'>Nenhum lançamento.</p>"}</div>`;
   $("#ef").onsubmit=async e=>{e.preventDefault();try{await api(`/api/students/${id}`,{method:"PUT",body:fd(e.target)});toast("Ficha salva");}catch(err){toast(err.message);}};
   bindPlan($("#ef"));
+  c.querySelector("[data-new-workout]").onclick=()=>coachView("workouts",{newStudentId:Number(id)});
+  c.querySelector("[data-new-diet]").onclick=()=>coachView("diets",{newStudentId:Number(id)});
   c.querySelectorAll("[data-edit-workout]").forEach(b=>b.onclick=()=>{
     const w=d.workouts.find(x=>x.id==b.dataset.editWorkout); coachView("workouts",w);});
+  c.querySelectorAll("[data-edit-diet]").forEach(b=>b.onclick=()=>{
+    const x=d.diets.find(v=>v.id==b.dataset.editDiet); coachView("diets",x);});
+  bindWorkoutDayChips(c,d.workouts,()=>{const bar=c.querySelector("#student-weekbar");if(bar)bar.innerHTML=weekBarHtml(d.workouts,null,false);});
   c.scrollIntoView({behavior:"smooth"});
 }
 function metricsHtml(m){
@@ -324,19 +380,23 @@ async function builderView(c,kind,edit){
   await loadStudents();
   FOODS=(await api("/api/foods")).items; EXLIB=(await api("/api/exercise-library")).items;
   if(!STUDENTS.length){c.innerHTML="<div class='card'>Cadastre um aluno primeiro, na aba Alunos.</div>";return;}
-  const studentOpts=STUDENTS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("");
+  const presetStudentId=Number(edit?.newStudentId||0)||null;
+  const studentName=id=>STUDENTS.find(s=>Number(s.id)===Number(id))?.name||"aluno";
+  const backToStudent=async sid=>{await coachView("students");const detail=$("#detail");if(detail)studentDetail(detail,sid);};
+
   if(kind==="workout"){
     const editW=edit&&edit.exercises?edit:null;
-    c.innerHTML=`<div class="card"><h3>${editW?"Editar / ajustar treino":"Montar treino"}</h3><form id="wf">
-    <label>Aluno</label><select name="student_id" ${editW?"disabled":""}>${STUDENTS.map(st=>`<option value="${st.id}" ${editW&&st.id===editW.student_id?"selected":""}>${esc(st.name)}</option>`).join("")}</select>
+    const initialSid=editW?editW.student_id:(presetStudentId||STUDENTS[0].id);
+    c.innerHTML=`<div class="card"><h3 id="builder-title"></h3><form id="wf">
+    <label>Aluno</label><select name="student_id" ${editW?"disabled":""}>${STUDENTS.map(st=>`<option value="${st.id}" ${Number(st.id)===Number(initialSid)?"selected":""}>${esc(st.name)}</option>`).join("")}</select>
+    <div id="existing-workouts" class="existing-panel"></div>
     <div class="grid2"><div><label>Título</label><input name="title" value="${esc(editW?.title||"Treino A")}" required></div>
     <div><label>Dia / divisão</label><input name="day_label" value="${esc(editW?.day_label||"")}" placeholder="Ex.: inferiores"></div></div>
     <label>Dias da semana deste treino</label>
     <div class="row" id="weekday-chips">${WEEKDAYS.map(([d,l])=>`<button type="button" class="chip${parseWeekdays(editW?.weekdays).includes(d)?" selected":""}" data-chip="${d}">${l}</button>`).join("")}</div>
     <div id="week-preview"></div>
     <label>Observações</label><textarea name="notes">${esc(editW?.notes||"")}</textarea><div id="exrows"></div>
-    <div class="row"><button type="button" class="ghost" id="addex">+ Exercício</button><button>${editW?"Salvar ajustes do treino":"Salvar e enviar ao aluno"}</button></div></form></div>
-    <div id="existing"></div>`;
+    <div class="row"><button type="button" class="ghost" id="addex">+ Exercício</button><button>${editW?"Salvar ajustes do treino":"Salvar novo treino e enviar ao aluno"}</button></div></form></div>`;
     const row=(data={})=>{const d=document.createElement("div");d.className="card exrow";if(data.id)d.dataset.exid=data.id;
       d.innerHTML=`<label>Exercício (toque para escolher no banco)</label><input class="exname" autocomplete="off" placeholder="Toque para ver os exercícios do banco" value="${esc(data.exercise_name||"")}" required>
       <div class="grid2"><div><label>Grupamento</label><input class="exgroup" value="${esc(data.muscle_group||"")}"></div><div><label>Vídeo (link YouTube)</label><input class="exvideo" value="${esc(data.video_url||"")}" placeholder="https://youtube.com/..."></div></div>
@@ -352,55 +412,133 @@ async function builderView(c,kind,edit){
       d.querySelector(".danger").onclick=()=>d.remove(); $("#exrows").appendChild(d);};
     if(editW?.exercises?.length) editW.exercises.forEach(ex=>row(ex)); else row();
     $("#addex").onclick=()=>row();
+
+    const studentSelect=document.querySelector('#wf [name="student_id"]');
+    const titleInput=document.querySelector('#wf [name="title"]');
+    let titleTouched=!!editW, allWorkouts=[];
+    const currentSid=()=>editW?editW.student_id:Number(studentSelect.value);
     const selectedDays=()=>[...document.querySelectorAll("#weekday-chips .chip.selected")].map(x=>Number(x.dataset.chip));
-    let otherWorkouts=[];
+    const renderHeading=()=>{const el=$("#builder-title");if(!el)return;
+      el.textContent=editW?`Editando treino ${editW.title} — ${studentName(currentSid())}`:`Novo treino para ${studentName(currentSid())}`;};
     const renderWeekPreview=()=>{const el=$("#week-preview");if(!el)return;
-      const title=document.querySelector('#wf [name="title"]')?.value||"Treino";
-      el.innerHTML=`<p class="muted">Divisão da semana</p>`+weekBarHtml([...otherWorkouts,{title,weekdays:selectedDays()}],null,false);};
-    const loadOther=async()=>{const sid=editW?editW.student_id:Number(document.querySelector('#wf [name="student_id"]').value);
-      try{const full=await api(`/api/students/${sid}/full`);
-        otherWorkouts=full.workouts.filter(w=>!editW||w.id!==editW.id);}catch{otherWorkouts=[];}
-      renderWeekPreview();};
+      const others=allWorkouts.filter(w=>!editW||Number(w.id)!==Number(editW.id));
+      el.innerHTML=`<p class="muted">Divisão da semana de ${esc(studentName(currentSid()))} — o treino em montagem entra junto dos já existentes:</p>`
+        +weekBarHtml([...others,{title:titleInput.value||"Treino",weekdays:selectedDays()}],null,false);};
+    const renderExisting=()=>{
+      const panel=$("#existing-workouts"); if(!panel)return;
+      const sid=currentSid();
+      panel.innerHTML=`<div class="flow-head"><h4>Treinos já montados de ${esc(studentName(sid))}</h4>
+      <button type="button" class="small ghost" data-new-workout-here>+ Novo treino</button></div>
+      ${allWorkouts.length?allWorkouts.map(w=>workoutSummaryHtml(w,editW?.id)).join("")
+        :'<p class="muted">Nenhum treino montado ainda para este aluno.</p>'}`;
+      panel.querySelector("[data-new-workout-here]").onclick=()=>coachView("workouts",{newStudentId:sid});
+      panel.querySelectorAll("[data-edit-workout]").forEach(b=>b.onclick=()=>{
+        const w=allWorkouts.find(x=>x.id==b.dataset.editWorkout); if(w)coachView("workouts",w);});
+      bindWorkoutDayChips(panel,allWorkouts,w=>{
+        if(editW&&Number(w.id)===Number(editW.id)){
+          editW.weekdays=w.weekdays;
+          document.querySelectorAll("#weekday-chips .chip").forEach(ch=>
+            ch.classList.toggle("selected",parseWeekdays(w.weekdays).includes(Number(ch.dataset.chip))));
+        }
+        renderWeekPreview();
+      });
+    };
+    const loadExisting=async()=>{
+      renderHeading();
+      try{allWorkouts=(await api(`/api/workouts?student_id=${currentSid()}`)).workouts||[];}
+      catch{allWorkouts=[];}
+      if(!editW&&!titleTouched&&allWorkouts.length)
+        titleInput.value=`Treino ${String.fromCharCode(65+Math.min(allWorkouts.length,25))}`;
+      renderExisting(); renderWeekPreview();
+    };
     document.querySelectorAll("#weekday-chips .chip").forEach(ch=>ch.onclick=()=>{ch.classList.toggle("selected");renderWeekPreview();});
-    document.querySelector('#wf [name="title"]').oninput=renderWeekPreview;
-    document.querySelector('#wf [name="student_id"]').onchange=loadOther;
-    loadOther();
+    titleInput.oninput=()=>{titleTouched=true;renderWeekPreview();};
+    studentSelect.onchange=loadExisting;
+    loadExisting();
+
     $("#wf").onsubmit=async e=>{e.preventDefault();const b=fd(e.target);
-      if(editW)b.student_id=editW.student_id;
+      const sid=currentSid(); b.student_id=sid;
       b.weekdays=selectedDays();
       b.exercises=[...document.querySelectorAll(".exrow")].map(d=>{const o={id:d.dataset.exid?Number(d.dataset.exid):null,exercise_name:d.querySelector(".exname").value,muscle_group:d.querySelector(".exgroup").value,video_url:d.querySelector(".exvideo").value,method:d.querySelector(".exmethod").value,notes:d.querySelector(".exnotes").value};
         for(const k of ["warmup","prep","work"])for(const f of ["sets","reps","rest","load"])o[`${k}_${f}`]=d.querySelector(`.${k}_${f}`).value;return o;});
-      if(editW){await api(`/api/workouts/${editW.id}`,{method:"PUT",body:b});toast("Treino ajustado");}
-      else{await api("/api/workouts",{method:"POST",body:b});toast("Treino salvo e enviado");}
-      coachView("students");};
+      let savedId=editW?.id;
+      try{
+        if(editW){await api(`/api/workouts/${editW.id}`,{method:"PUT",body:b});}
+        else{const r=await api("/api/workouts",{method:"POST",body:b});savedId=r.id;}
+      }catch(err){toast(err.message);return;}
+      toast(editW?"Treino ajustado":"Treino salvo e enviado");
+      let workouts=[]; try{workouts=(await api(`/api/workouts?student_id=${sid}`)).workouts||[];}catch{}
+      c.innerHTML=`<div class="card"><h3>Treino salvo para ${esc(studentName(sid))}</h3>
+      <p class="muted">Divisão atual da semana:</p><div id="saved-weekbar">${weekBarHtml(workouts,null,false)}</div>
+      ${workouts.map(w=>workoutSummaryHtml(w)).join("")}
+      <div class="row"><button type="button" id="another-workout">+ Montar outro treino</button>
+      <button type="button" class="ghost" id="edit-saved-workout">Editar este treino</button>
+      <button type="button" class="ghost" id="back-student">Voltar para a ficha</button></div></div>`;
+      c.querySelector("#another-workout").onclick=()=>coachView("workouts",{newStudentId:sid});
+      c.querySelector("#edit-saved-workout").onclick=()=>{
+        const w=workouts.find(x=>Number(x.id)===Number(savedId)); if(w)coachView("workouts",w);};
+      c.querySelector("#back-student").onclick=()=>backToStudent(sid);
+      c.querySelectorAll("[data-edit-workout]").forEach(btn=>btn.onclick=()=>{
+        const w=workouts.find(x=>x.id==btn.dataset.editWorkout); if(w)coachView("workouts",w);});
+      bindWorkoutDayChips(c,workouts,()=>{const bar=c.querySelector("#saved-weekbar");if(bar)bar.innerHTML=weekBarHtml(workouts,null,false);});
+    };
   } else {
-    c.innerHTML=`<div class="card"><h3>Montar dieta</h3><form id="df">
+    const editD=edit&&edit.meals?edit:null;
+    const initialSid=editD?editD.student_id:(presetStudentId||STUDENTS[0].id);
+    c.innerHTML=`<div class="card"><h3 id="builder-title"></h3><form id="df">
     <p class="muted">Etapas: 1 Aluno e meta · 2 Refeições · 3 Suplementação · 4 Cardio · 5 Protocolo · 6 Peptídeos</p>
-    <label>Aluno</label><select name="student_id">${studentOpts}</select>
-    <div class="grid2"><div><label>Título</label><input name="title" value="Dieta" required></div>
-    <div><label>Divisão / tipo de dia</label><input name="day_type" placeholder="Ex.: inferiores / superiores / descanso"></div></div>
-    <div class="grid">${[["goal_kcal","Meta kcal"],["goal_protein","Proteína g"],["goal_carbs","Carboidrato g"],["goal_fat","Gordura g"]].map(([n,l])=>`<div><label>${l}</label><input name="${n}" type="number" step="0.1" value="0"></div>`).join("")}</div>
+    <label>Aluno</label><select name="student_id" ${editD?"disabled":""}>${STUDENTS.map(st=>`<option value="${st.id}" ${Number(st.id)===Number(initialSid)?"selected":""}>${esc(st.name)}</option>`).join("")}</select>
+    <div id="existing-diets" class="existing-panel"></div>
+    <div class="grid2"><div><label>Título</label><input name="title" value="${esc(editD?.title||"Dieta")}" required></div>
+    <div><label>Divisão / tipo de dia</label><input name="day_type" value="${esc(editD?.day_type||"")}" placeholder="Ex.: inferiores / superiores / descanso"></div></div>
+    <div class="grid">${[["goal_kcal","Meta kcal"],["goal_protein","Proteína g"],["goal_carbs","Carboidrato g"],["goal_fat","Gordura g"]].map(([n,l])=>`<div><label>${l}</label><input name="${n}" type="number" step="0.1" value="${editD?.[n]??0}"></div>`).join("")}</div>
     <div id="meals"></div>
-    <label>Suplementação essencial</label><textarea name="supplementation"></textarea><label>Cardio</label><textarea name="cardio"></textarea>
-    <label>Protocolo</label><textarea name="protocol"></textarea><label>Peptídeos</label><textarea name="peptides"></textarea>
-    <label>Observações</label><textarea name="notes" placeholder="Observações finais da dieta"></textarea>
-    <div class="row"><button type="button" class="ghost" id="addmeal">+ Refeição</button><button>Salvar versão e enviar ao aluno</button></div>
+    <label>Suplementação essencial</label><textarea name="supplementation">${esc(editD?.supplementation||"")}</textarea><label>Cardio</label><textarea name="cardio">${esc(editD?.cardio||"")}</textarea>
+    <label>Protocolo</label><textarea name="protocol">${esc(editD?.protocol||"")}</textarea><label>Peptídeos</label><textarea name="peptides">${esc(editD?.peptides||"")}</textarea>
+    <label>Observações</label><textarea name="notes" placeholder="Observações finais da dieta">${esc(editD?.notes||"")}</textarea>
+    <div class="row"><button type="button" class="ghost" id="addmeal">+ Refeição</button><button>${editD?"Salvar ajustes da dieta":"Salvar nova dieta e enviar ao aluno"}</button></div>
     <p class="muted">Macros atuais (1ª opção de cada refeição): <b id="macros">0 kcal</b></p></form></div>`;
-    const itemRow=()=>`<div class="row itemrow"><input class="fname" autocomplete="off" placeholder="Alimento — toque para ver o banco (TACO)" style="flex:2">
-      <input class="fgrams" type="number" value="100" title="gramas/ml" style="flex:1"><input class="fhouse" placeholder="Medida caseira" style="flex:1"></div>`;
-    const meal=()=>{const d=document.createElement("div");d.className="card meal";
-      d.innerHTML=`<div class="grid2"><div><label>Refeição</label><input class="mname" value="Refeição ${document.querySelectorAll(".meal").length+1}"></div>
-      <div><label>Horário (opcional)</label><input class="mtime" type="time"></div></div><div class="options">
-      <div class="option"><label>Opção</label><input class="oname" value="Opção 1"><div class="items">${itemRow()}</div>
-      <button type="button" class="small ghost additem">+ Alimento</button></div></div>
+
+    const studentSelect=document.querySelector('#df [name="student_id"]');
+    const currentSid=()=>editD?editD.student_id:Number(studentSelect.value);
+    let allDiets=[];
+    const renderHeading=()=>{const el=$("#builder-title");if(!el)return;
+      el.textContent=editD?`Editando dieta ${editD.title} — ${studentName(currentSid())}`:`Nova dieta para ${studentName(currentSid())}`;};
+    const renderExisting=()=>{
+      const panel=$("#existing-diets"); if(!panel)return;
+      const sid=currentSid(), student=STUDENTS.find(s=>Number(s.id)===Number(sid));
+      panel.innerHTML=`<div class="flow-head"><h4>Dietas já montadas de ${esc(studentName(sid))}</h4>
+      <button type="button" class="small ghost" data-new-diet-here>+ Nova dieta</button></div>
+      ${student?.has_diet===0?'<p class="muted">Aluno <b>Só treino</b>: a dieta pode ser preparada aqui, mas não aparece na área do aluno enquanto o serviço estiver assim.</p>':""}
+      ${allDiets.length?allDiets.map(x=>dietSummaryHtml(x,editD?.id)).join("")
+        :'<p class="muted">Nenhuma dieta montada ainda para este aluno.</p>'}`;
+      panel.querySelector("[data-new-diet-here]").onclick=()=>coachView("diets",{newStudentId:sid});
+      panel.querySelectorAll("[data-edit-diet]").forEach(b=>b.onclick=()=>{
+        const x=allDiets.find(v=>v.id==b.dataset.editDiet); if(x)coachView("diets",x);});
+    };
+    const loadExisting=async()=>{
+      renderHeading();
+      try{allDiets=(await api(`/api/students/${currentSid()}/full`)).diets||[];}
+      catch{allDiets=[];}
+      renderExisting();
+    };
+    studentSelect.onchange=loadExisting;
+
+    const itemRow=(data={})=>`<div class="row itemrow" data-grams="${Number(data.grams||100)}" data-kcal="${Number(data.kcal||0)}" data-protein="${Number(data.protein||0)}" data-carbs="${Number(data.carbs||0)}" data-fat="${Number(data.fat||0)}" data-fiber="${Number(data.fiber||0)}" data-sodium="${Number(data.sodium||0)}"><input class="fname" autocomplete="off" placeholder="Alimento — toque para ver o banco (TACO)" value="${esc(data.food_name||"")}" style="flex:2">
+      <input class="fgrams" type="number" value="${Number(data.grams||100)}" title="gramas/ml" style="flex:1"><input class="fhouse" placeholder="Medida caseira" value="${esc(data.household||"")}" style="flex:1"></div>`;
+    const optionHtml=(data={})=>`<div class="option"><label>Opção</label><input class="oname" value="${esc(data.name||"Opção 1")}"><div class="items">${(data.items?.length?data.items:[{}]).map(itemRow).join("")}</div>
+      <button type="button" class="small ghost additem">+ Alimento</button></div>`;
+    const meal=(data={})=>{const d=document.createElement("div");d.className="card meal";
+      d.innerHTML=`<div class="grid2"><div><label>Refeição</label><input class="mname" value="${esc(data.name||`Refeição ${document.querySelectorAll(".meal").length+1}`)}"></div>
+      <div><label>Horário (opcional)</label><input class="mtime" type="time" value="${esc(data.meal_time||"")}"></div></div><div class="options">
+      ${(data.options?.length?data.options:[{}]).map(optionHtml).join("")}</div>
       <div class="row"><button type="button" class="small ghost addopt">+ Opção</button>
       <button type="button" class="small ghost dupopt">Duplicar opção</button>
       <button type="button" class="small danger delmeal">Remover refeição</button></div>`;
-      const wire=scope=>{scope.querySelectorAll(".additem").forEach(b=>b.onclick=()=>{b.previousElementSibling.insertAdjacentHTML("beforeend",itemRow());calc();});
+      const wire=scope=>{scope.querySelectorAll(".additem").forEach(b=>b.onclick=()=>{b.previousElementSibling.insertAdjacentHTML("beforeend",itemRow());wire(d);calc();});
         scope.querySelectorAll("input").forEach(i=>i.oninput=calc);};
       wire(d);
-      d.querySelector(".addopt").onclick=()=>{d.querySelector(".options").insertAdjacentHTML("beforeend",
-        `<div class="option"><label>Opção</label><input class="oname" value="Opção"><div class="items">${itemRow()}</div><button type="button" class="small ghost additem">+ Alimento</button></div>`);wire(d);};
+      d.querySelector(".addopt").onclick=()=>{d.querySelector(".options").insertAdjacentHTML("beforeend",optionHtml({name:"Opção"}));wire(d);};
       d.querySelector(".dupopt").onclick=()=>{const first=d.querySelector(".option");const clone=first.cloneNode(true);
         clone.querySelectorAll("input").forEach((inp,i)=>inp.value=first.querySelectorAll("input")[i].value);
         d.querySelector(".options").appendChild(clone);wire(d);calc();};
@@ -411,14 +549,42 @@ async function builderView(c,kind,edit){
     const collect=()=>[...document.querySelectorAll(".meal")].map(m=>({name:m.querySelector(".mname").value,meal_time:m.querySelector(".mtime")?.value||"",
       options:[...m.querySelectorAll(".option")].map(o=>({name:o.querySelector(".oname").value,
         items:[...o.querySelectorAll(".itemrow")].map(r=>{const name=r.querySelector(".fname").value,grams=Number(r.querySelector(".fgrams").value||0);
-          const f=FOODS.find(x=>x.name===name)||{kcal:0,protein:0,carbs:0,fat:0,fiber:0,sodium:0},k=grams/100;
-          return {food_name:name,grams,household:r.querySelector(".fhouse").value,kcal:+((f.kcal||0)*k).toFixed(1),protein:+((f.protein||0)*k).toFixed(1),carbs:+((f.carbs||0)*k).toFixed(1),fat:+((f.fat||0)*k).toFixed(1),fiber:+((f.fiber||0)*k).toFixed(1),sodium:+((f.sodium||0)*k).toFixed(1)};})
+          const f=FOODS.find(x=>x.name===name);
+          if(f){const k=grams/100;
+            return {food_name:name,grams,household:r.querySelector(".fhouse").value,kcal:+((f.kcal||0)*k).toFixed(1),protein:+((f.protein||0)*k).toFixed(1),carbs:+((f.carbs||0)*k).toFixed(1),fat:+((f.fat||0)*k).toFixed(1),fiber:+((f.fiber||0)*k).toFixed(1),sodium:+((f.sodium||0)*k).toFixed(1)};}
+          // Alimento próprio/fora do banco: preserva os macros salvos,
+          // reescalando se a gramatura mudar na edição.
+          const base=Number(r.dataset.grams||0),k=base>0?grams/base:0;
+          const scaled=key=>+(Number(r.dataset[key]||0)*k).toFixed(1);
+          return {food_name:name,grams,household:r.querySelector(".fhouse").value,kcal:scaled("kcal"),protein:scaled("protein"),carbs:scaled("carbs"),fat:scaled("fat"),fiber:scaled("fiber"),sodium:scaled("sodium")};})
           .filter(i=>i.food_name)}))}));
     const calc=()=>{let t={kcal:0,protein:0,carbs:0,fat:0,fiber:0,sodium:0};for(const m of collect()){const o=m.options[0];if(o)for(const i of o.items)for(const k in t)t[k]+=i[k];}
       const el=$("#macros");if(el)el.textContent=`${Math.round(t.kcal)} kcal · P ${t.protein.toFixed(0)}g · C ${t.carbs.toFixed(0)}g · G ${t.fat.toFixed(0)}g · Fibra ${t.fiber.toFixed(0)}g · Sódio ${Math.round(t.sodium)}mg`;};
-    meal(); $("#addmeal").onclick=meal;
-    $("#df").onsubmit=async e=>{e.preventDefault();const b=fd(e.target);b.meals=collect();
-      await api("/api/diets",{method:"POST",body:b});toast("Dieta salva e enviada");coachView("diets");};
+    if(editD?.meals?.length) editD.meals.forEach(m=>meal(m)); else meal();
+    $("#addmeal").onclick=()=>meal();
+    calc(); loadExisting();
+    $("#df").onsubmit=async e=>{e.preventDefault();const b=fd(e.target);const sid=currentSid();b.student_id=sid;b.meals=collect();
+      let savedId=editD?.id;
+      try{
+        if(editD){await api(`/api/diets/${editD.id}`,{method:"PUT",body:b});}
+        else{const r=await api("/api/diets",{method:"POST",body:b});savedId=r.id;}
+      }catch(err){toast(err.message);return;}
+      toast(editD?"Dieta ajustada":"Dieta salva e enviada");
+      let diets=[]; try{diets=(await api(`/api/students/${sid}/full`)).diets||[];}catch{}
+      const student=STUDENTS.find(s=>Number(s.id)===Number(sid));
+      c.innerHTML=`<div class="card"><h3>Dieta salva para ${esc(studentName(sid))}</h3>
+      ${student?.has_diet===0?'<p class="muted">Aluno <b>Só treino</b>: esta dieta fica na ficha, mas não aparece na área do aluno enquanto o serviço estiver assim.</p>':""}
+      ${diets.map(x=>dietSummaryHtml(x)).join("")}
+      <div class="row"><button type="button" id="another-diet">+ Montar outra dieta</button>
+      <button type="button" class="ghost" id="edit-saved-diet">Editar esta dieta</button>
+      <button type="button" class="ghost" id="back-student">Voltar para a ficha</button></div></div>`;
+      c.querySelector("#another-diet").onclick=()=>coachView("diets",{newStudentId:sid});
+      c.querySelector("#edit-saved-diet").onclick=()=>{
+        const x=diets.find(v=>Number(v.id)===Number(savedId)); if(x)coachView("diets",x);};
+      c.querySelector("#back-student").onclick=()=>backToStudent(sid);
+      c.querySelectorAll("[data-edit-diet]").forEach(btn=>btn.onclick=()=>{
+        const x=diets.find(v=>v.id==btn.dataset.editDiet); if(x)coachView("diets",x);});
+    };
   }
 }
 async function bankView(c,kind){

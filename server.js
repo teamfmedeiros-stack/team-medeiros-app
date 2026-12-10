@@ -618,6 +618,18 @@ async function api(req,res,url){
   if(p==="/api/workouts"&&method==="POST"){ if(!needCoach()) return; const b=await body(req);
     const id=db.prepare("INSERT INTO workouts(student_id,title,day_label,weekdays,notes,published) VALUES(?,?,?,?,?,?)").run(num(b.student_id),str(b.title,"Treino"),str(b.day_label),weekdaysValue(b.weekdays),str(b.notes),b.published===false?0:1).lastInsertRowid;
     saveWorkoutExercises(id,b.exercises); return send(res,201,{ok:true,id}); }
+  // Atualiza só os dias da semana de um treino (chips SEG–DOM da ficha e do
+  // montador), sem reabrir a edição completa nem tocar nos logs do aluno.
+  // Convenção do app: 1=SEG ... 7=DOM.
+  if((m=p.match(/^\/api\/workouts\/(\d+)\/weekdays$/))&&method==="PUT"){ if(!needCoach()) return; const id=Number(m[1]);
+    const b=await body(req);
+    if(!Array.isArray(b.weekdays)||b.weekdays.some(d=>!Number.isInteger(Number(d))||Number(d)<1||Number(d)>7))
+      return send(res,400,{error:"Dias da semana inválidos (use SEG a DOM)"});
+    const weekdays=weekdaysValue(b.weekdays);
+    const info=db.prepare("UPDATE workouts SET weekdays=? WHERE id=?").run(weekdays,id);
+    if(!info.changes) return send(res,404,{error:"Treino não encontrado"});
+    const w=db.prepare("SELECT * FROM workouts WHERE id=?").get(id);
+    return send(res,200,{ok:true,weekdays:parseWeekdays(weekdays),workout:workoutFull(w)}); }
   if((m=p.match(/^\/api\/workouts\/(\d+)$/))&&(method==="PUT"||method==="DELETE")){ if(!needCoach()) return; const id=Number(m[1]);
     if(method==="DELETE"){ db.prepare("DELETE FROM workouts WHERE id=?").run(id); return send(res,200,{ok:true}); }
     const b=await body(req);
