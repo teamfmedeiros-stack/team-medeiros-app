@@ -638,11 +638,19 @@ const server=http.createServer(async(req,res)=>{
     let full=path.join(__dirname,"public",file);
     if(!fs.existsSync(full)&&fs.existsSync(path.join(__dirname,file))) full=path.join(__dirname,file);
     if(file==="logo.jpg"&&!fs.existsSync(full)&&fs.existsSync(full+".b64")){
-      res.writeHead(200,{"Content-Type":"image/jpeg","Cache-Control":"public, max-age=86400"});
+      res.writeHead(200,{"Content-Type":"image/jpeg","Cache-Control":"no-cache"});
       return res.end(Buffer.from(fs.readFileSync(full+".b64","utf8"),"base64"));
     }
     if(fs.existsSync(full)&&fs.statSync(full).isFile()){
-      res.writeHead(200,{"Content-Type":MIME[path.extname(full)]||"application/octet-stream","Cache-Control":file==="index.html"?"no-cache":"public, max-age=86400"});
+      const st=fs.statSync(full);
+      const etag=`"${st.size}-${Math.floor(st.mtimeMs)}"`;
+      const headers={"Content-Type":MIME[path.extname(full)]||"application/octet-stream","Cache-Control":"no-cache","ETag":etag,"Last-Modified":st.mtime.toUTCString()};
+      const inm=req.headers["if-none-match"];
+      const ims=req.headers["if-modified-since"];
+      if((inm&&inm.split(",").map(s=>s.trim()).includes(etag))||(!inm&&ims&&Math.floor(st.mtimeMs/1000)<=Math.floor(Date.parse(ims)/1000))){
+        res.writeHead(304,headers); return res.end();
+      }
+      res.writeHead(200,headers);
       return fs.createReadStream(full).pipe(res);
     }
     res.writeHead(200,{"Content-Type":MIME[".html"],"Cache-Control":"no-cache"});
