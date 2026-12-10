@@ -647,6 +647,17 @@ async function bankView(c,kind){
   const isFood=kind==="foods";
   const load=async q=>{const d=await api(`/api/${isFood?"foods":"exercise-library"}?q=${encodeURIComponent(q||"")}`);return d.items;};
   let items=await load("");
+  let importText="",importResult=null;
+  const importResultHtml=()=>{
+    if(!importResult) return "";
+    const r=importResult;
+    return `<div class="phase"><b>${r.saved} vídeo(s) salvo(s).</b>
+    ${r.savedItems?.length?`<p class="muted">Salvos: ${r.savedItems.map(i=>esc(i.name)).join(" · ")}</p>`:""}
+    ${r.notFound?.length?`<p><b>Não encontrados no banco (${r.notFound.length}):</b> ${r.notFound.map(esc).join(" · ")}</p>
+    <p class="muted">Confira se o nome está igual ao do banco ou cadastre o exercício abaixo e importe de novo.</p>`:""}
+    ${r.invalid?.length?`<p><b>Linhas inválidas (${r.invalid.length}):</b></p>
+    ${r.invalid.map(i=>`<p class="muted">${esc(i.line)} — ${esc(i.reason)}</p>`).join("")}`:""}
+    </div>`;};
   const render=()=>{c.innerHTML=`<div class="card"><h3>${isFood?"Banco de alimentos":"Banco de exercícios"}</h3>
     <p class="muted">${isFood?"Valores por 100g — fonte: Tabela TACO (NEPA/UNICAMP, 4ª ed., 2011). Confira e edite se precisar.":"Busque por nome ou grupamento e deixe o vídeo de cada exercício salvo: ao prescrever no montador, o link preenche automático."} ${items.length} itens.</p>
     <input id="q" placeholder="Buscar..."><div id="list">${items.slice(0,200).map(i=>isFood
@@ -656,6 +667,15 @@ async function bankView(c,kind){
       <button class="small" data-save-video="${i.id}">Salvar vídeo</button>
       ${i.video_url?`<a class="btnlink" href="${esc(i.video_url)}" target="_blank" rel="noopener">Ver vídeo da execução</a>`:""}
       <button class="small danger" data-del="${i.id}">Excluir</button></div></div>`).join("")}</div></div>
+    ${isFood?"":`<div class="card"><h3>Importar vídeos em lote</h3>
+    <p class="muted">Cole uma linha por exercício, com o nome igual ao do banco (maiúsculas e acentos não importam) e o link do vídeo. Exemplo:<br>
+    Supino reto com barra - https://youtube.com/watch?v=...<br>
+    Agachamento livre; https://youtu.be/...<br>
+    Remada curvada com barra https://youtube.com/watch?v=...</p>
+    <form id="import-videos-form"><label>Lista de exercícios e links</label>
+    <textarea id="import-videos-text" rows="10" placeholder="Nome do exercício - https://youtube.com/...">${esc(importText)}</textarea>
+    <button id="import-videos-btn">Importar vídeos</button></form>
+    <div id="import-videos-result">${importResultHtml()}</div></div>`}
     <div class="card"><h3>Cadastrar meu ${isFood?"alimento":"exercício"}</h3><form id="nf">
     ${isFood?`<label>Nome</label><input name="name" required><div class="grid">
       ${[["kcal","kcal/100g"],["protein","Proteína g"],["carbs","Carboidrato g"],["fat","Gordura g"]].map(([n,l])=>`<div><label>${l}</label><input name="${n}" type="number" step="0.1" value="0"></div>`).join("")}</div>
@@ -671,7 +691,18 @@ async function bankView(c,kind){
       try{await api(`/api/exercise-library/${item.id}`,{method:"PUT",body:{name:item.name,muscle_group:item.muscle_group,video_url:video,custom:item.custom||0}});
         toast(video?"Vídeo salvo no banco de exercícios":"Vídeo removido");items=await load($("#q").value);const q=$("#q").value;render();$("#q").value=q;}
       catch(err){toast(err.message);}});
-    $("#nf").onsubmit=async e=>{e.preventDefault();try{await api(`/api/${isFood?"foods":"exercise-library"}`,{method:"POST",body:fd(e.target)});toast("Cadastrado");items=await load("");render();}catch(err){toast(err.message);}};};
+    $("#nf").onsubmit=async e=>{e.preventDefault();try{await api(`/api/${isFood?"foods":"exercise-library"}`,{method:"POST",body:fd(e.target)});toast("Cadastrado");items=await load("");render();}catch(err){toast(err.message);}};
+    if(!isFood){
+      const ta=$("#import-videos-text");
+      ta.oninput=()=>{importText=ta.value;};
+      $("#import-videos-form").onsubmit=async e=>{e.preventDefault();
+        importText=ta.value;
+        const btn=$("#import-videos-btn");btn.disabled=true;btn.textContent="Importando...";
+        try{
+          importResult=await api("/api/exercise-library/import-videos",{method:"POST",body:{text:importText}});
+          toast(`${importResult.saved} vídeo(s) salvo(s)`);
+          items=await load($("#q").value);const q=$("#q").value;render();$("#q").value=q;
+        }catch(err){toast(err.message);btn.disabled=false;btn.textContent="Importar vídeos";}};}};
   render();
 }
 async function aiView(c){

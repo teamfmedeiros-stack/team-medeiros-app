@@ -1020,6 +1020,53 @@ async function api(req,res,url){
     return send(res,201,{ok:true,message:insertMessage(id,"coach",v.text)});
   }
 
+  // Importar vídeos em lote: coach cola uma linha por exercício
+  // ("Nome - https://youtube.com/...", com ; | ou só espaço). Casa o nome
+  // com o banco sem acento/caixa/espaços extras e grava o video_url.
+  // Não cria exercício novo nem apaga vídeo de quem não está na lista;
+  // se o mesmo exercício repetir, vale a última linha.
+  if(p==="/api/exercise-library/import-videos"&&method==="POST"){ if(!needCoach()) return;
+    const b=await body(req,1e6);
+    const raw=Array.isArray(b.lines)?b.lines.map(x=>String(x??"")).join("\n")
+      :strLong(b.text??b.content);
+    const lines=raw.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
+    if(!lines.length) return send(res,400,{error:"Cole a lista com nome do exercício e link do vídeo, uma linha por exercício"});
+    if(lines.length>500) return send(res,400,{error:"Lista muito grande: importe no máximo 500 linhas por vez"});
+    const bank=new Map();
+    for(const r of db.prepare("SELECT id,name FROM exercise_library ORDER BY id").all()){
+      const key=normName(r.name);
+      if(!bank.has(key)) bank.set(key,[]);
+      bank.get(key).push(r);
+    }
+    const updates=new Map(); // normName -> {name,video_url,rows}
+    const notFound=[], notFoundSeen=new Set(), invalid=[];
+    for(const line of lines){
+      const urlMatch=line.match(/https?:\/\/[^\s"'<>]+/i);
+      if(!urlMatch){ invalid.push({line,reason:"sem link (http/https)"}); continue; }
+      const videoUrl=urlMatch[0].replace(/[)\]}.,;]+$/,"");
+      let parsed=null;
+      try{ parsed=new URL(videoUrl); }catch{}
+      if(!parsed||!/^https?:$/.test(parsed.protocol)||!parsed.hostname.includes(".")||videoUrl.length>1000){
+        invalid.push({line,reason:"link inválido"}); continue;
+      }
+      const name=line.replace(urlMatch[0],"")
+        .replace(/^\s*(?:[-•*]|\d+[.)])\s*/,"")
+        .replace(/^[\s\-–—:;|,"']+|[\s\-–—:;|,"']+$/g,"")
+        .replace(/\s+/g," ").trim();
+      if(!name){ invalid.push({line,reason:"sem nome do exercício"}); continue; }
+      const rows=bank.get(normName(name));
+      if(!rows){ if(!notFoundSeen.has(normName(name))){ notFoundSeen.add(normName(name)); notFound.push(name); } continue; }
+      updates.set(normName(name),{name:rows[0].name,video_url:videoUrl,rows});
+    }
+    const upd=db.prepare("UPDATE exercise_library SET video_url=? WHERE id=?");
+    db.exec("BEGIN");
+    try{
+      for(const u of updates.values()) for(const r of u.rows) upd.run(u.video_url,r.id);
+      db.exec("COMMIT");
+    }catch(e){ db.exec("ROLLBACK"); throw e; }
+    const savedItems=[...updates.values()].map(u=>({name:u.name,video_url:u.video_url}));
+    return send(res,200,{ok:true,saved:savedItems.length,savedItems,notFound,invalid});
+  }
   const crud={
     "/api/foods":{table:"foods",fields:[...FOOD_COLUMNS,"source","custom"],nums:[...FOOD_COLUMNS.filter(c=>c!=="name"&&c!=="category"),"custom"],order:"name"},
     "/api/exercise-library":{table:"exercise_library",fields:["name","muscle_group","video_url","custom"],nums:["custom"],order:"muscle_group,name"},
