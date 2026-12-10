@@ -1,6 +1,36 @@
 const $=s=>document.querySelector(s), app=$("#app");
 const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const money=v=>Number(v||0).toLocaleString("pt-BR",{style:"currency",currency:"BRL"});
+const fmtDate=v=>{const m=String(v||"").match(/^(\d{4})-(\d{2})-(\d{2})/);return m?`${m[3]}/${m[2]}/${m[1]}`:"-";};
+// Planos da consultoria e valores padrão (Felipe, 2026-12-10).
+const PLANS=[["Mensal",350],["Trimestral",800],["Semestral",1400],["Anual",2400]];
+function planOptions(current){
+  const cur=String(current||"").trim();
+  const match=PLANS.find(([n])=>n.toLowerCase()===cur.toLowerCase());
+  let html=`<option value="" ${cur?"":"selected"}>Selecione o plano</option>`;
+  // Plano antigo em texto livre continua selecionável/exibido sem quebrar.
+  if(cur&&!match) html+=`<option value="${esc(cur)}" selected>${esc(cur)} (plano antigo)</option>`;
+  html+=PLANS.map(([n,v])=>`<option value="${n}" ${match&&match[0]===n?"selected":""}>${n} — ${money(v)}</option>`).join("");
+  return html;
+}
+// Ao trocar o plano, o valor volta ao padrão dele; depois o coach pode
+// ajustar o valor manualmente (ex.: desconto) sem travar.
+function bindPlan(form){
+  const sel=form?.querySelector('[name="plan"]'), val=form?.querySelector('[name="plan_value"]');
+  if(!sel||!val) return;
+  sel.onchange=()=>{ const p=PLANS.find(([n])=>n===sel.value); if(p) val.value=p[1]; };
+}
+const WEEKDAYS=[[1,"SEG"],[2,"TER"],[3,"QUA"],[4,"QUI"],[5,"SEX"],[6,"SÁB"],[7,"DOM"]];
+const parseWeekdays=v=>{try{const a=Array.isArray(v)?v:JSON.parse(v||"[]");return a.map(Number).filter(n=>n>=1&&n<=7);}catch{return[];}};
+const todayWeekday=()=>((new Date().getDay()+6)%7)+1;
+function weekBarHtml(workouts,selectedDay,clickable){
+  const today=todayWeekday();
+  return `<div class="weekbar">${WEEKDAYS.map(([d,label])=>{
+    const ws=(workouts||[]).filter(w=>parseWeekdays(w.weekdays).includes(d));
+    const txt=ws.length?ws.map(w=>esc(w.title)).join(" + "):"Descanso";
+    return `<${clickable?"button type=\"button\"":"div"} class="weekday${d===today?" today":""}${d===selectedDay?" selected":""}${ws.length?"":" rest"}" ${clickable?`data-weekday="${d}"`:""}>
+      <b>${label}</b><span>${txt}</span>${d===today?'<small>hoje</small>':""}</${clickable?"button":"div"}>`;}).join("")}</div>`;
+}
 function toast(m){const t=$("#toast");t.textContent=m;t.style.display="block";setTimeout(()=>t.style.display="none",3200);}
 async function api(path,opts={}){const r=await fetch(path,{headers:{"Content-Type":"application/json"},...opts,body:opts.body?JSON.stringify(opts.body):undefined});
   const d=await r.json().catch(()=>({})); if(!r.ok) throw new Error(d.error||"Erro"); return d;}
@@ -18,8 +48,25 @@ function loginView(hasCoach){
   <form id="f">${hasCoach?"":'<label>Seu nome</label><input name="name" required>'}
   <label>Usuário</label><input name="username" required autocomplete="username">
   <label>Senha</label><input name="password" type="password" required autocomplete="current-password">
-  <button style="width:100%">${hasCoach?"Entrar":"Criar e entrar"}</button></form></div></div>`;
+  <button style="width:100%">${hasCoach?"Entrar":"Criar e entrar"}</button></form>
+  ${hasCoach?`<p style="text-align:center"><a href="#" id="forgot" class="muted">Esqueci a senha do coach</a></p>
+  <form id="reset" hidden>
+  <p class="muted">Redefinição só do coach, com o código definido no Railway (variável COACH_RESET_CODE). Não há recuperação por e-mail.</p>
+  <label>Usuário do coach</label><input name="username" required autocomplete="username">
+  <label>Código de redefinição</label><input name="code" type="password" required autocomplete="off">
+  <label>Nova senha</label><input name="newPassword" type="password" required autocomplete="new-password">
+  <button style="width:100%">Redefinir senha do coach</button>
+  <p class="muted" id="resetmsg"></p></form>`:""}
+  </div></div>`;
   $("#f").onsubmit=async e=>{e.preventDefault();try{await api(hasCoach?"/api/login":"/api/setup",{method:"POST",body:fd(e.target)});boot();}catch(err){toast(err.message);}};
+  if(hasCoach){
+    $("#forgot").onclick=e=>{e.preventDefault();const r=$("#reset");r.hidden=!r.hidden;};
+    $("#reset").onsubmit=async e=>{e.preventDefault();const msg=$("#resetmsg");msg.textContent="";
+      try{await api("/api/coach-reset-password",{method:"POST",body:fd(e.target)});
+        e.target.reset();
+        msg.textContent="Senha redefinida. Entre com a nova senha e apague a variável COACH_RESET_CODE do Railway (depois faça um novo deploy).";
+      }catch(err){msg.textContent=err.message;}};
+  }
 }
 async function logout(){await api("/api/logout",{method:"POST"});ME=null;boot();}
 function shell(title,items,active,content){
@@ -30,8 +77,8 @@ function shell(title,items,active,content){
   document.querySelectorAll("[data-nav]").forEach(b=>b.onclick=()=>ME.role==="coach"?coachView(b.dataset.nav):studentView(b.dataset.nav));
   $("#out").onclick=logout;
 }
-const COACH_NAV=[["dashboard","Métricas"],["students","Alunos"],["workouts","Treinos"],["diets","Dietas"],["checkins","Check-ins"],["messages","Mensagens"],["ranking","Ranking"],["payments","Financeiro"],["due","Vencimentos"],["obligations","Obrigações"],["ai","IA / Acervo"],["settings","Ajustes"]];
-async function coachView(section){
+const COACH_NAV=[["dashboard","Métricas"],["students","Alunos"],["workouts","Treinos"],["diets","Dietas"],["checkins","Check-ins"],["messages","Mensagens"],["ranking","Ranking"],["payments","Financeiro"],["due","Vencimentos"],["obligations","Obrigações"],["exercises","Banco de exercícios"],["ai","IA / Acervo"],["settings","Ajustes"]];
+async function coachView(section,edit){
   shell(COACH_NAV.find(n=>n[0]===section)?.[1]||"Gestão",COACH_NAV,section);
   const c=$("#content");
   try{
@@ -39,8 +86,8 @@ async function coachView(section){
       c.innerHTML=`<div class="grid">${[["Alunos ativos",d.students],["Check-ins sem feedback",d.pendingCheckins],["Pagamentos pendentes",d.pendingPayments],["Vencidos",d.overduePayments],["Recebido no mês",money(d.receivedMonth)],["Mensagens não lidas",d.unreadMessages||0],["Alimentos no banco",d.foods],["Exercícios no banco",d.exercises]].map(([l,v])=>`<div class="card"><div class="muted">${l}</div><h2>${v}</h2></div>`).join("")}</div>
       <div class="card"><h3>Ranking (top 5)</h3>${rankingTable(d.ranking)}</div>`;}
     else if(section==="students") await studentsView(c);
-    else if(section==="workouts") await builderView(c,"workout");
-    else if(section==="diets") await builderView(c,"diet");
+    else if(section==="workouts") await builderView(c,"workout",edit);
+    else if(section==="diets") await builderView(c,"diet",edit);
     else if(section==="checkins"){const d=await api("/api/checkins");
       c.innerHTML=d.checkins.length?d.checkins.map(x=>`<div class="card"><b>${esc(x.student_name)}</b> <span class="muted">${esc(x.created_at)}</span>${checkinHtml(x)}
       ${aiAreaHtml(x,d.aiConfigured)}
@@ -50,6 +97,7 @@ async function coachView(section){
     else if(section==="ranking"){const d=await api("/api/ranking");c.innerHTML=`<div class="card">${rankingTable(d.ranking)}</div>`;}
     else if(section==="payments"||section==="due") await paymentsView(c,section==="due");
     else if(section==="obligations") await obligationsView(c);
+    else if(section==="exercises") await bankView(c,"exercises");
     else if(section==="ai") await aiView(c);
     else if(section==="settings"){const d=await api("/api/settings");const s=d.settings;
       c.innerHTML=`<div class="card"><form id="sf"><h3>Ajustes da dieta</h3><textarea name="diet_adjustments" rows="4">${esc(s.diet_adjustments)}</textarea>
@@ -97,13 +145,14 @@ async function studentsView(c){
   await loadStudents();
   c.innerHTML=`<div class="card"><h3>Novo aluno</h3><form id="nf"><div class="grid2">
   <div><label>Nome</label><input name="name" required><label>Login do aluno</label><input name="username" required><label>Senha inicial</label><input name="password" required></div>
-  <div><label>Objetivo</label><input name="goal"><label>Plano</label><input name="plan"><label>Valor do plano (R$)</label><input name="plan_value" type="number" step="0.01"><label>Dia do vencimento</label><input name="due_day" type="number" min="1" max="31" value="10"></div></div>
+  <div><label>Objetivo</label><input name="goal"><label>Plano</label><select name="plan">${planOptions("")}</select><label>Valor do plano (R$)</label><input name="plan_value" type="number" step="0.01" min="0"><label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date"></div></div>
   <label>Telefone/WhatsApp</label><input name="phone"><label>E-mail</label><input name="email"><label>Observações</label><textarea name="notes"></textarea>
   <button>Cadastrar aluno</button></form></div>
-  <div class="card"><h3>Alunos</h3>${STUDENTS.length?`<table><tr><th>Nome</th><th>Login</th><th>Plano</th><th>Status</th><th></th></tr>
-  ${STUDENTS.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.username)}</td><td>${esc(s.plan)} ${s.plan_value?money(s.plan_value):""}</td><td>${esc(s.status)}</td>
+  <div class="card"><h3>Alunos</h3>${STUDENTS.length?`<table><tr><th>Nome</th><th>Login</th><th>Plano</th><th>Vencimento</th><th>Status</th><th></th></tr>
+  ${STUDENTS.map(s=>`<tr><td>${esc(s.name)}</td><td>${esc(s.username)}</td><td>${esc(s.plan)} ${s.plan_value?money(s.plan_value):""}</td><td>${fmtDate(s.due_date)}</td><td>${esc(s.status)}</td>
   <td><button class="small ghost" data-open="${s.id}">Ficha</button> <button class="small danger" data-del="${s.id}">Excluir</button></td></tr>`).join("")}</table>`:"<p>Nenhum aluno cadastrado.</p>"}</div><div id="detail"></div>`;
   $("#nf").onsubmit=async e=>{e.preventDefault();try{await api("/api/students",{method:"POST",body:fd(e.target)});toast("Aluno cadastrado");studentsView(c);}catch(err){toast(err.message);}};
+  bindPlan($("#nf"));
   c.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{if(confirm("Excluir aluno e todos os dados dele?")){await api(`/api/students/${b.dataset.del}`,{method:"DELETE"});studentsView(c);}});
   c.querySelectorAll("[data-open]").forEach(b=>b.onclick=()=>studentDetail($("#detail"),b.dataset.open));
 }
@@ -111,22 +160,52 @@ async function studentDetail(c,id){
   const d=await api(`/api/students/${id}/full`),s=d.student;
   c.innerHTML=`<div class="card"><h3>Ficha — ${esc(s.name)}</h3>
   <p class="muted">Dados · Plano e financeiro · Dieta · Treino · Histórico da dieta · Check-ins</p>
+  ${d.metrics?.checkinOverdueDays>0?`<p><span class="alert-badge">Em atraso há ${d.metrics.checkinOverdueDays} dia(s) no check-in</span></p>`:""}
+  <p class="muted">Plano: <b>${esc(s.plan||"-")}${s.plan_value?` — ${money(s.plan_value)}`:""}</b> · Vencimento: <b>${fmtDate(s.due_date)}</b></p>
   <form id="ef"><div class="grid2"><div><label>Nome</label><input name="name" value="${esc(s.name)}"><label>Login</label><input name="username" value="${esc(s.username)}">
   <label>Nova senha (opcional)</label><input name="password"><label>Objetivo</label><input name="goal" value="${esc(s.goal)}"></div>
-  <div><label>Plano</label><input name="plan" value="${esc(s.plan)}"><label>Valor</label><input name="plan_value" type="number" step="0.01" value="${s.plan_value}">
-  <label>Vencimento (dia)</label><input name="due_day" type="number" value="${s.due_day}"><label>Status</label>
+  <div><label>Plano</label><select name="plan">${planOptions(s.plan)}</select><label>Valor</label><input name="plan_value" type="number" step="0.01" min="0" value="${s.plan_value}">
+  <label>Vencimento (dia/mês/ano)</label><input name="due_date" type="date" value="${esc(s.due_date||"")}"><label>Status</label>
   <select name="status"><option ${s.status==="ativo"?"selected":""}>ativo</option><option ${s.status==="inativo"?"selected":""}>inativo</option></select></div></div>
   <input type="hidden" name="phone" value="${esc(s.phone)}"><input type="hidden" name="email" value="${esc(s.email)}"><input type="hidden" name="notes" value="${esc(s.notes)}">
   <button class="small">Salvar ficha</button></form>
-  <h4>Treinos</h4>${d.workouts.map(w=>`<p><b>${esc(w.title)}</b> ${esc(w.day_label)} — ${w.exercises.length} exercícios</p>
-  <ul>${w.exercises.map(e=>`<li>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>${e.method?` · <b>Método:</b> ${esc(e.method)}`:""}${e.notes?` · <b>Obs.:</b> ${esc(e.notes)}`:""}${e.video_url?` · <a href="${esc(e.video_url)}" target="_blank" rel="noopener">vídeo</a>`:""}</li>`).join("")}</ul>`).join("")||"<p class='muted'>Nenhum.</p>"}
+  <h4>Treinos</h4>${weekBarHtml(d.workouts,null,false)}${d.workouts.map(w=>`<p><b>${esc(w.title)}</b> ${esc(w.day_label)} — ${w.exercises.length} exercícios
+  <button type="button" class="small" data-edit-workout="${w.id}">Editar / ajustar treino</button></p>
+  <ul>${w.exercises.map(e=>`<li>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>${e.method?` · <b>Método:</b> ${esc(e.method)}`:""}${e.notes?` · <b>Obs.:</b> ${esc(e.notes)}`:""}${e.video_url?` · <a class="btnlink" href="${esc(e.video_url)}" target="_blank" rel="noopener">Ver vídeo da execução</a>`:""}</li>`).join("")}</ul>`).join("")||"<p class='muted'>Nenhum.</p>"}
   <h4>Dietas / histórico</h4>${d.diets.map(x=>`<p><b>${esc(x.title)}</b> ${esc(x.day_type)} v${x.version} — ${x.totals.kcal} kcal · P ${x.totals.protein}g · C ${x.totals.carbs}g · G ${x.totals.fat}g · Fibra ${x.totals.fiber||0}g · Sódio ${Math.round(x.totals.sodium||0)}mg</p>
   ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}`).join("")||"<p class='muted'>Nenhuma.</p>"}
+  ${metricsHtml(d.metrics)}
   <h4>Volume load evolutivo</h4>${volumeChart(d.volumeSeries)}${volumeByGroupHtml(d.volumeByGroup)}
   <h4>Check-ins</h4>${d.checkins.map(x=>`<div>${checkinHtml(x)}${aiAreaHtml(x,d.aiConfigured)}</div>`).join("")||"<p class='muted'>Nenhum.</p>"}
-  <h4>Financeiro</h4>${d.payments.map(p=>`<p>${esc(p.description)} — ${money(p.amount)} · vence ${esc(p.due_date||"-")} · ${esc(p.status)}</p>`).join("")||"<p class='muted'>Nenhum lançamento.</p>"}</div>`;
+  <h4>Financeiro</h4>${d.payments.map(p=>`<p>${esc(p.description)} — ${money(p.amount)} · vence ${fmtDate(p.due_date)} · ${esc(p.status)}</p>`).join("")||"<p class='muted'>Nenhum lançamento.</p>"}</div>`;
   $("#ef").onsubmit=async e=>{e.preventDefault();try{await api(`/api/students/${id}`,{method:"PUT",body:fd(e.target)});toast("Ficha salva");}catch(err){toast(err.message);}};
+  bindPlan($("#ef"));
+  c.querySelectorAll("[data-edit-workout]").forEach(b=>b.onclick=()=>{
+    const w=d.workouts.find(x=>x.id==b.dataset.editWorkout); coachView("workouts",w);});
   c.scrollIntoView({behavior:"smooth"});
+}
+function metricsHtml(m){
+  if(!m) return "";
+  const v=x=>x==null?"—":x;
+  const card=(label,val,sub="")=>`<div class="metric-card"><div class="muted">${label}</div><h3>${val}</h3>${sub?`<div class="muted">${sub}</div>`:""}</div>`;
+  return `<h4>Revisão da semana</h4>
+  <p class="muted">Semana de ${fmtDate(m.weekStart)} a ${fmtDate(m.weekEnd)} · treinos com registro: ${m.registeredDays} de ${m.plannedCount||"—"} dia(s) previstos${m.plannedDays?.length?` (${m.plannedDays.join(", ")})`:""}</p>
+  ${m.partial?`<p class="warn">Semana parcial: métricas calculadas sobre ${m.registeredDays} de ${m.plannedCount||0} treino(s) previstos com dados observáveis.${m.missingDays?.length?` Sem registro: ${m.missingDays.join(", ")}.`:""}</p>`:""}
+  <div class="metrics-grid">
+  ${card("Exercícios progredindo",v(m.progressing),"e1RM +2% vs. semana anterior")}
+  ${card("Mediana da variação de e1RM",m.medianVariation==null?"—":`${m.medianVariation>0?"+":""}${String(m.medianVariation).replace(".",",")}%`)}
+  ${card("Recordes de e1RM",v(m.records),"novos máximos na semana")}
+  ${card("Fidelidade das top sets",m.fidelity==null?"—":`${m.fidelity}%`,m.prescribedWorkSets?`${m.loggedWorkSets} de ${m.prescribedWorkSets} séries de trabalho`:"sem prescrição para calcular")}
+  ${card("Exercícios estagnados",v(m.stagnated),"variação de e1RM entre -2% e +2%")}
+  ${card("Quedas relevantes",v(m.drops),"e1RM abaixo de -2%")}
+  </div>
+  <p><b>Atenção do coach</b><br>${m.signals?.length?m.signals.map(x=>`<span class="warn">• ${esc(x)}</span>`).join("<br>"):'<span class="muted">Nenhum sinal acionável nesta semana.</span>'}</p>
+  <h4>Controle de carga</h4>
+  <p class="muted">Top sets, carga/reps, método e prescrição — a partir das anotações do aluno.</p>
+  ${m.loadControl?.length?`<table><tr><th>Exercício</th><th>Top set recente</th><th>e1RM est.</th><th>Método</th><th>Prescrição</th></tr>
+  ${m.loadControl.map(x=>`<tr><td><b>${esc(x.exercise_name)}</b> <span class="badge">${esc(x.muscle_group)}</span><br><span class="muted">${fmtDate(x.date)}</span></td>
+  <td>${x.load} kg × ${x.reps}</td><td>${String(x.e1rm).replace(".",",")} kg</td><td>${esc(x.method||"—")}</td><td>${esc(x.prescription||"—")}</td></tr>`).join("")}</table>`
+  :'<p class="muted">Sem anotações de carga ainda — as métricas aparecem quando o aluno registrar treinos.</p>'}`;
 }
 function volumeChart(series){
   if(!series?.length) return "<p class='muted'>Sem anotações de treino ainda.</p>";
@@ -216,38 +295,60 @@ function installBankPicker(){
   window.addEventListener("scroll",positionPicker,true);
 }
 
-async function builderView(c,kind){
+async function builderView(c,kind,edit){
   installBankPicker();
   await loadStudents();
   FOODS=(await api("/api/foods")).items; EXLIB=(await api("/api/exercise-library")).items;
   if(!STUDENTS.length){c.innerHTML="<div class='card'>Cadastre um aluno primeiro, na aba Alunos.</div>";return;}
   const studentOpts=STUDENTS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("");
   if(kind==="workout"){
-    c.innerHTML=`<div class="card"><h3>Montar treino</h3><form id="wf">
-    <label>Aluno</label><select name="student_id">${studentOpts}</select>
-    <div class="grid2"><div><label>Título</label><input name="title" value="Treino A" required></div>
-    <div><label>Dia / divisão</label><input name="day_label" placeholder="Ex.: segunda — inferiores"></div></div>
-    <label>Observações</label><textarea name="notes"></textarea><div id="exrows"></div>
-    <div class="row"><button type="button" class="ghost" id="addex">+ Exercício</button><button>Salvar e enviar ao aluno</button></div></form></div>
+    const editW=edit&&edit.exercises?edit:null;
+    c.innerHTML=`<div class="card"><h3>${editW?"Editar / ajustar treino":"Montar treino"}</h3><form id="wf">
+    <label>Aluno</label><select name="student_id" ${editW?"disabled":""}>${STUDENTS.map(st=>`<option value="${st.id}" ${editW&&st.id===editW.student_id?"selected":""}>${esc(st.name)}</option>`).join("")}</select>
+    <div class="grid2"><div><label>Título</label><input name="title" value="${esc(editW?.title||"Treino A")}" required></div>
+    <div><label>Dia / divisão</label><input name="day_label" value="${esc(editW?.day_label||"")}" placeholder="Ex.: inferiores"></div></div>
+    <label>Dias da semana deste treino</label>
+    <div class="row" id="weekday-chips">${WEEKDAYS.map(([d,l])=>`<button type="button" class="chip${parseWeekdays(editW?.weekdays).includes(d)?" selected":""}" data-chip="${d}">${l}</button>`).join("")}</div>
+    <div id="week-preview"></div>
+    <label>Observações</label><textarea name="notes">${esc(editW?.notes||"")}</textarea><div id="exrows"></div>
+    <div class="row"><button type="button" class="ghost" id="addex">+ Exercício</button><button>${editW?"Salvar ajustes do treino":"Salvar e enviar ao aluno"}</button></div></form></div>
     <div id="existing"></div>`;
-    const row=()=>{const d=document.createElement("div");d.className="card exrow";
-      d.innerHTML=`<label>Exercício (toque para escolher no banco)</label><input class="exname" autocomplete="off" placeholder="Toque para ver os exercícios do banco" required>
-      <div class="grid2"><div><label>Grupamento</label><input class="exgroup"></div><div><label>Vídeo (link YouTube)</label><input class="exvideo" placeholder="https://youtube.com/..."></div></div>
-      <div class="grid2"><div><label>Método</label><input class="exmethod" placeholder="Ex.: drop-set, rest-pause, bi-set"></div>
-      <div><label>Observações</label><input class="exnotes" placeholder="Ex.: cadência 3-1-2, amplitude completa"></div></div>
+    const row=(data={})=>{const d=document.createElement("div");d.className="card exrow";if(data.id)d.dataset.exid=data.id;
+      d.innerHTML=`<label>Exercício (toque para escolher no banco)</label><input class="exname" autocomplete="off" placeholder="Toque para ver os exercícios do banco" value="${esc(data.exercise_name||"")}" required>
+      <div class="grid2"><div><label>Grupamento</label><input class="exgroup" value="${esc(data.muscle_group||"")}"></div><div><label>Vídeo (link YouTube)</label><input class="exvideo" value="${esc(data.video_url||"")}" placeholder="https://youtube.com/..."></div></div>
+      <div class="grid2"><div><label>Método</label><input class="exmethod" value="${esc(data.method||"")}" placeholder="Ex.: drop-set, rest-pause, bi-set"></div>
+      <div><label>Observações</label><input class="exnotes" value="${esc(data.notes||"")}" placeholder="Ex.: cadência 3-1-2, amplitude completa"></div></div>
       ${[["warmup","Aquecimento"],["prep","Preparo"],["work","Trabalho"]].map(([k,l])=>`<div class="phase"><b>${l}</b><div class="grid">
-      <div><label>Séries</label><input type="number" class="${k}_sets" value="${k==="work"?4:2}"></div>
-      <div><label>Reps</label><input class="${k}_reps" value="${k==="warmup"?"15":k==="prep"?"8":"8-10"}"></div>
-      <div><label>Intervalo</label><input class="${k}_rest" value="${k==="warmup"?"60s":k==="prep"?"90s":"120s"}"></div>
-      <div><label>Carga</label><input class="${k}_load" placeholder="kg / RPE"></div></div></div>`).join("")}
+      <div><label>Séries</label><input type="number" class="${k}_sets" value="${data[`${k}_sets`]??(k==="work"?4:2)}"></div>
+      <div><label>Reps</label><input class="${k}_reps" value="${esc(data[`${k}_reps`]??(k==="warmup"?"15":k==="prep"?"8":"8-10"))}"></div>
+      <div><label>Intervalo</label><input class="${k}_rest" value="${esc(data[`${k}_rest`]??(k==="warmup"?"60s":k==="prep"?"90s":"120s"))}"></div>
+      <div><label>Carga</label><input class="${k}_load" value="${esc(data[`${k}_load`]||"")}" placeholder="kg / RPE"></div></div></div>`).join("")}
       <button type="button" class="small danger">Remover</button>`;
       d.querySelector(".exname").onchange=e=>{const f=EXLIB.find(x=>x.name===e.target.value);if(f){d.querySelector(".exgroup").value=f.muscle_group;d.querySelector(".exvideo").value=f.video_url||"";}};
       d.querySelector(".danger").onclick=()=>d.remove(); $("#exrows").appendChild(d);};
-    row(); $("#addex").onclick=row;
+    if(editW?.exercises?.length) editW.exercises.forEach(ex=>row(ex)); else row();
+    $("#addex").onclick=()=>row();
+    const selectedDays=()=>[...document.querySelectorAll("#weekday-chips .chip.selected")].map(x=>Number(x.dataset.chip));
+    let otherWorkouts=[];
+    const renderWeekPreview=()=>{const el=$("#week-preview");if(!el)return;
+      const title=document.querySelector('#wf [name="title"]')?.value||"Treino";
+      el.innerHTML=`<p class="muted">Divisão da semana</p>`+weekBarHtml([...otherWorkouts,{title,weekdays:selectedDays()}],null,false);};
+    const loadOther=async()=>{const sid=editW?editW.student_id:Number(document.querySelector('#wf [name="student_id"]').value);
+      try{const full=await api(`/api/students/${sid}/full`);
+        otherWorkouts=full.workouts.filter(w=>!editW||w.id!==editW.id);}catch{otherWorkouts=[];}
+      renderWeekPreview();};
+    document.querySelectorAll("#weekday-chips .chip").forEach(ch=>ch.onclick=()=>{ch.classList.toggle("selected");renderWeekPreview();});
+    document.querySelector('#wf [name="title"]').oninput=renderWeekPreview;
+    document.querySelector('#wf [name="student_id"]').onchange=loadOther;
+    loadOther();
     $("#wf").onsubmit=async e=>{e.preventDefault();const b=fd(e.target);
-      b.exercises=[...document.querySelectorAll(".exrow")].map(d=>{const o={exercise_name:d.querySelector(".exname").value,muscle_group:d.querySelector(".exgroup").value,video_url:d.querySelector(".exvideo").value,method:d.querySelector(".exmethod").value,notes:d.querySelector(".exnotes").value};
+      if(editW)b.student_id=editW.student_id;
+      b.weekdays=selectedDays();
+      b.exercises=[...document.querySelectorAll(".exrow")].map(d=>{const o={id:d.dataset.exid?Number(d.dataset.exid):null,exercise_name:d.querySelector(".exname").value,muscle_group:d.querySelector(".exgroup").value,video_url:d.querySelector(".exvideo").value,method:d.querySelector(".exmethod").value,notes:d.querySelector(".exnotes").value};
         for(const k of ["warmup","prep","work"])for(const f of ["sets","reps","rest","load"])o[`${k}_${f}`]=d.querySelector(`.${k}_${f}`).value;return o;});
-      await api("/api/workouts",{method:"POST",body:b});toast("Treino salvo e enviado");coachView("workouts");};
+      if(editW){await api(`/api/workouts/${editW.id}`,{method:"PUT",body:b});toast("Treino ajustado");}
+      else{await api("/api/workouts",{method:"POST",body:b});toast("Treino salvo e enviado");}
+      coachView("students");};
   } else {
     c.innerHTML=`<div class="card"><h3>Montar dieta</h3><form id="df">
     <p class="muted">Etapas: 1 Aluno e meta · 2 Refeições · 3 Suplementação · 4 Cardio · 5 Protocolo · 6 Peptídeos</p>
@@ -264,7 +365,8 @@ async function builderView(c,kind){
     const itemRow=()=>`<div class="row itemrow"><input class="fname" autocomplete="off" placeholder="Alimento — toque para ver o banco (TACO)" style="flex:2">
       <input class="fgrams" type="number" value="100" title="gramas/ml" style="flex:1"><input class="fhouse" placeholder="Medida caseira" style="flex:1"></div>`;
     const meal=()=>{const d=document.createElement("div");d.className="card meal";
-      d.innerHTML=`<label>Refeição</label><input class="mname" value="Refeição ${document.querySelectorAll(".meal").length+1}"><div class="options">
+      d.innerHTML=`<div class="grid2"><div><label>Refeição</label><input class="mname" value="Refeição ${document.querySelectorAll(".meal").length+1}"></div>
+      <div><label>Horário (opcional)</label><input class="mtime" type="time"></div></div><div class="options">
       <div class="option"><label>Opção</label><input class="oname" value="Opção 1"><div class="items">${itemRow()}</div>
       <button type="button" class="small ghost additem">+ Alimento</button></div></div>
       <div class="row"><button type="button" class="small ghost addopt">+ Opção</button>
@@ -282,7 +384,7 @@ async function builderView(c,kind){
         document.querySelectorAll(".meal .mname").forEach((inp,i)=>{if(/^Refeição \d+$/.test(inp.value))inp.value=`Refeição ${i+1}`;});
         calc();};
       $("#meals").appendChild(d);};
-    const collect=()=>[...document.querySelectorAll(".meal")].map(m=>({name:m.querySelector(".mname").value,
+    const collect=()=>[...document.querySelectorAll(".meal")].map(m=>({name:m.querySelector(".mname").value,meal_time:m.querySelector(".mtime")?.value||"",
       options:[...m.querySelectorAll(".option")].map(o=>({name:o.querySelector(".oname").value,
         items:[...o.querySelectorAll(".itemrow")].map(r=>{const name=r.querySelector(".fname").value,grams=Number(r.querySelector(".fgrams").value||0);
           const f=FOODS.find(x=>x.name===name)||{kcal:0,protein:0,carbs:0,fat:0,fiber:0,sodium:0},k=grams/100;
@@ -300,10 +402,14 @@ async function bankView(c,kind){
   const load=async q=>{const d=await api(`/api/${isFood?"foods":"exercise-library"}?q=${encodeURIComponent(q||"")}`);return d.items;};
   let items=await load("");
   const render=()=>{c.innerHTML=`<div class="card"><h3>${isFood?"Banco de alimentos":"Banco de exercícios"}</h3>
-    <p class="muted">${isFood?"Valores por 100g — fonte: Tabela TACO (NEPA/UNICAMP, 4ª ed., 2011). Confira e edite se precisar.":"Exercícios por grupamento, prontos para procurar e usar no treino."} ${items.length} itens.</p>
+    <p class="muted">${isFood?"Valores por 100g — fonte: Tabela TACO (NEPA/UNICAMP, 4ª ed., 2011). Confira e edite se precisar.":"Busque por nome ou grupamento e deixe o vídeo de cada exercício salvo: ao prescrever no montador, o link preenche automático."} ${items.length} itens.</p>
     <input id="q" placeholder="Buscar..."><div id="list">${items.slice(0,200).map(i=>isFood
       ?`<p><b>${esc(i.name)}</b> — ${i.kcal??"-"} kcal · P ${i.protein??"-"}g · C ${i.carbs??"-"}g · G ${i.fat??"-"}g · Fibra ${i.fiber??"-"}g · Sódio ${i.sodium??"-"}mg ${i.custom?'<span class="badge">meu</span>':""} <button class="small danger" data-del="${i.id}">Excluir</button></p>`
-      :`<p><b>${esc(i.name)}</b> <span class="badge">${esc(i.muscle_group)}</span> ${i.video_url?`<a href="${esc(i.video_url)}" target="_blank" rel="noopener">vídeo</a>`:""} ${i.custom?'<span class="badge">meu</span>':""} <button class="small danger" data-del="${i.id}">Excluir</button></p>`).join("")}</div></div>
+      :`<div class="phase"><b>${esc(i.name)}</b> <span class="badge">${esc(i.muscle_group)}</span> ${i.custom?'<span class="badge">meu</span>':""}
+      <div class="row"><input data-video="${i.id}" value="${esc(i.video_url||"")}" placeholder="Link do vídeo (YouTube) — fica salvo e preenche automático ao prescrever" style="flex:2">
+      <button class="small" data-save-video="${i.id}">Salvar vídeo</button>
+      ${i.video_url?`<a class="btnlink" href="${esc(i.video_url)}" target="_blank" rel="noopener">Ver vídeo da execução</a>`:""}
+      <button class="small danger" data-del="${i.id}">Excluir</button></div></div>`).join("")}</div></div>
     <div class="card"><h3>Cadastrar meu ${isFood?"alimento":"exercício"}</h3><form id="nf">
     ${isFood?`<label>Nome</label><input name="name" required><div class="grid">
       ${[["kcal","kcal/100g"],["protein","Proteína g"],["carbs","Carboidrato g"],["fat","Gordura g"]].map(([n,l])=>`<div><label>${l}</label><input name="${n}" type="number" step="0.1" value="0"></div>`).join("")}</div>
@@ -313,6 +419,12 @@ async function bankView(c,kind){
     <button>Cadastrar</button></form></div>`;
     let timer; $("#q").oninput=e=>{clearTimeout(timer);timer=setTimeout(async()=>{items=await load(e.target.value);const q=e.target.value;render();$("#q").value=q;$("#q").focus();},250);};
     c.querySelectorAll("[data-del]").forEach(b=>b.onclick=async()=>{await api(`/api/${isFood?"foods":"exercise-library"}/${b.dataset.del}`,{method:"DELETE"});items=await load("");render();});
+    c.querySelectorAll("[data-save-video]").forEach(b=>b.onclick=async()=>{
+      const item=items.find(x=>x.id==b.dataset.saveVideo);
+      const video=c.querySelector(`[data-video="${b.dataset.saveVideo}"]`).value.trim();
+      try{await api(`/api/exercise-library/${item.id}`,{method:"PUT",body:{name:item.name,muscle_group:item.muscle_group,video_url:video,custom:item.custom||0}});
+        toast(video?"Vídeo salvo no banco de exercícios":"Vídeo removido");items=await load($("#q").value);const q=$("#q").value;render();$("#q").value=q;}
+      catch(err){toast(err.message);}});
     $("#nf").onsubmit=async e=>{e.preventDefault();try{await api(`/api/${isFood?"foods":"exercise-library"}`,{method:"POST",body:fd(e.target)});toast("Cadastrado");items=await load("");render();}catch(err){toast(err.message);}};};
   render();
 }
@@ -352,7 +464,7 @@ async function paymentsView(c,onlyDue){
   const name=id=>STUDENTS.find(s=>s.id===id)?.name||id;
   c.innerHTML=`<div class="card"><h3>${onlyDue?"Vencimentos pendentes":"Financeiro"}</h3>
   ${items.length?`<table><tr><th>Aluno</th><th>Descrição</th><th>Valor</th><th>Vence</th><th>Status</th><th></th></tr>
-  ${items.map(p=>`<tr><td>${esc(name(p.student_id))}</td><td>${esc(p.description)}</td><td>${money(p.amount)}</td><td>${esc(p.due_date||"-")}</td><td>${esc(p.status)}</td>
+  ${items.map(p=>`<tr><td>${esc(name(p.student_id))}</td><td>${esc(p.description)}</td><td>${money(p.amount)}</td><td>${fmtDate(p.due_date)}</td><td>${esc(p.status)}</td>
   <td>${p.status!=="pago"?`<button class="small" data-pay="${p.id}">Marcar pago</button>`:""} <button class="small danger" data-del="${p.id}">Excluir</button></td></tr>`).join("")}</table>`:"<p>Nenhum lançamento.</p>"}</div>
   <div class="card"><h3>Novo lançamento</h3><form id="nf"><label>Aluno</label><select name="student_id">${STUDENTS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
   <label>Descrição</label><input name="description" value="Mensalidade"><label>Valor</label><input name="amount" type="number" step="0.01">
@@ -366,7 +478,7 @@ async function paymentsView(c,onlyDue){
 async function obligationsView(c){
   await loadStudents(); const items=(await api("/api/obligations")).items;
   const name=id=>STUDENTS.find(s=>s.id===id)?.name||"—";
-  c.innerHTML=`<div class="card"><h3>Obrigações</h3>${items.length?items.map(o=>`<p>${o.done?"✅":"⬜"} <b>${esc(o.title)}</b> — ${esc(name(o.student_id))} · ${esc(o.due_date||"sem data")} ${esc(o.notes)}
+  c.innerHTML=`<div class="card"><h3>Obrigações</h3>${items.length?items.map(o=>`<p>${o.done?"✅":"⬜"} <b>${esc(o.title)}</b> — ${esc(name(o.student_id))} · ${o.due_date?fmtDate(o.due_date):"sem data"} ${esc(o.notes)}
   <button class="small ghost" data-toggle="${o.id}">${o.done?"Reabrir":"Concluir"}</button> <button class="small danger" data-del="${o.id}">Excluir</button></p>`).join(""):"<p>Nenhuma obrigação.</p>"}</div>
   <div class="card"><h3>Nova obrigação</h3><form id="nf"><label>Aluno (opcional)</label><select name="student_id"><option value="">—</option>${STUDENTS.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join("")}</select>
   <label>Título</label><input name="title" required><label>Data</label><input name="due_date" type="date"><label>Observações</label><textarea name="notes"></textarea>
@@ -435,25 +547,58 @@ async function studentView(section){
     if(section==="mensagens"){ await studentMessagesView(c); return; }
     const d=await api("/api/student/area");
     if(section==="treino"){
-      c.innerHTML=d.workouts.length?d.workouts.map(w=>`<div class="card"><h3>${esc(w.title)} <span class="muted">${esc(w.day_label)}</span></h3><p class="muted">${esc(w.notes)}</p>
-      ${w.exercises.map(e=>`<details open><summary>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>
-      ${e.video_url?`<a href="${esc(e.video_url)}" target="_blank" rel="noopener">▶ vídeo</a>`:""}</summary>
-      ${e.method?`<p><b>Método:</b> ${esc(e.method)}</p>`:""}${e.notes?`<p><b>Observações:</b> ${esc(e.notes)}</p>`:""}
-      ${[["warmup","Aquecimento"],["prep","Preparo"],["work","Trabalho"]].map(([k,l])=>e[`${k}_sets`]?`<div class="phase"><b>${l}</b> — ${e[`${k}_sets`]} séries × ${esc(e[`${k}_reps`])} · intervalo ${esc(e[`${k}_rest`])} · carga sugerida ${esc(e[`${k}_load`]||"-")}
-        ${Array.from({length:Number(e[`${k}_sets`])||0},(_,i)=>`<div class="row logrow" data-ex="${e.id}" data-name="${esc(e.exercise_name)}" data-group="${esc(e.muscle_group)}" data-phase="${l}" data-set="${i+1}">
-        <span>Série ${i+1}</span><input class="lload" type="number" step="0.5" placeholder="Carga kg" style="flex:1"><input class="lreps" type="number" placeholder="Reps" style="flex:1"></div>`).join("")}</div>`:"").join("")}
-      </details>`).join("")}</div>`).join("")+`<button id="savelogs">Salvar anotações do treino</button>`
-      :"<div class='card'>Seu coach ainda não enviou treino.</div>";
-      const btn=$("#savelogs"); if(btn) btn.onclick=async()=>{
-        const logs=[...document.querySelectorAll(".logrow")].map(r=>({workout_exercise_id:Number(r.dataset.ex),exercise_name:r.dataset.name,muscle_group:r.dataset.group,phase:r.dataset.phase,set_number:Number(r.dataset.set),load:Number(r.querySelector(".lload").value||0),reps:Number(r.querySelector(".lreps").value||0)})).filter(l=>l.load>0&&l.reps>0);
-        if(!logs.length) return toast("Anote carga e reps de pelo menos uma série");
-        const r=await api("/api/student/logs",{method:"POST",body:{logs}});toast(`Anotado! Volume load: ${Math.round(r.volume)} kg`);};
+      if(!d.workouts.length){c.innerHTML="<div class='card'>Seu coach ainda não enviou treino.</div>";}
+      else{
+        const hasDays=d.workouts.some(w=>parseWeekdays(w.weekdays).length);
+        let selected=todayWeekday();
+        const exerciseCard=(e,i)=>`<div class="excard">
+          <div class="excard-head"><span class="exnum">${i+1}</span><div>
+          <h3>${esc(e.exercise_name)}</h3><div class="muted">${esc(e.muscle_group)}</div></div>
+          ${e.video_url?`<a class="btnlink" href="${esc(e.video_url)}" target="_blank" rel="noopener">Ver vídeo da execução</a>`:""}</div>
+          <div class="phasegrid">${[["warmup","Aquecimento"],["prep","Preparo"],["work","Trabalho"]].map(([k,l])=>`
+            <div class="phasecol"><div class="muted">${l}</div><div class="phase-sets">${e[`${k}_sets`]||"—"}</div>
+            <div class="phase-sub"><span>Reps<b>${esc(e[`${k}_reps`]||"—")}</b></span><span>Descanso<b>${esc(e[`${k}_rest`]||"—")}</b></span></div>
+            ${e[`${k}_load`]?`<div class="muted">Carga sugerida: ${esc(e[`${k}_load`])}</div>`:""}</div>`).join("")}</div>
+          ${e.method?`<p><b>Método:</b> ${esc(e.method)}</p>`:""}
+          ${e.notes?`<p><b>Observações:</b> ${esc(e.notes)}</p>`:""}
+          ${[["warmup","Aquecimento"],["prep","Preparo"],["work","Trabalho"]].map(([k,l])=>e[`${k}_sets`]?`<div class="logphase"><b>${l}</b>
+            ${Array.from({length:Number(e[`${k}_sets`])||0},(_,j)=>`<div class="row logrow" data-ex="${e.id}" data-name="${esc(e.exercise_name)}" data-group="${esc(e.muscle_group)}" data-phase="${l}" data-set="${j+1}">
+            <span>Série ${j+1}</span><input class="lload" type="number" step="0.5" placeholder="Carga kg" style="flex:1"><input class="lreps" type="number" placeholder="Reps" style="flex:1"></div>`).join("")}</div>`:"").join("")}
+        </div>`;
+        const render=()=>{
+          const dayWorkouts=hasDays?d.workouts.filter(w=>parseWeekdays(w.weekdays).includes(selected)):d.workouts;
+          c.innerHTML=`<div class="card"><h3>Divisão da semana</h3>${weekBarHtml(d.workouts,selected,true)}
+          ${hasDays?"":'<p class="muted">Seu treino ainda não tem dias da semana definidos pelo coach.</p>'}</div>
+          ${dayWorkouts.length?dayWorkouts.map(w=>`<div class="card"><h3>${esc(w.title)} <span class="muted">${esc(w.day_label)}</span></h3>
+            ${w.notes?`<p class="muted">${esc(w.notes)}</p>`:""}${w.exercises.map(exerciseCard).join("")}</div>`).join("")
+            +`<button id="savelogs">Salvar anotações do treino</button>`
+            :`<div class="card"><h3>Descanso</h3><p class="muted">Nenhum treino neste dia.</p></div>`}`;
+          c.querySelectorAll("[data-weekday]").forEach(b=>b.onclick=()=>{selected=Number(b.dataset.weekday);render();});
+          const btn=$("#savelogs"); if(btn) btn.onclick=async()=>{
+            const logs=[...document.querySelectorAll(".logrow")].map(r=>({workout_exercise_id:Number(r.dataset.ex),exercise_name:r.dataset.name,muscle_group:r.dataset.group,phase:r.dataset.phase,set_number:Number(r.dataset.set),load:Number(r.querySelector(".lload").value||0),reps:Number(r.querySelector(".lreps").value||0)})).filter(l=>l.load>0&&l.reps>0);
+            if(!logs.length) return toast("Anote carga e reps de pelo menos uma série");
+            const r=await api("/api/student/logs",{method:"POST",body:{logs}});toast(`Anotado! Volume load: ${Math.round(r.volume)} kg`);};
+        };
+        render();
+      }
     }
     else if(section==="dieta"){
+      const mealTitle=(m,i)=>{const mm=String(m.name||"").match(/(\d+)\s*$/);return mm?`REF ${mm[1]}`:esc(m.name||`REF ${i+1}`);};
+      const optionTotals=o=>{const t={kcal:0,protein:0,carbs:0,fat:0};
+        for(const i of o.items)for(const k in t)t[k]+=Number(i[k]||0);return t;};
       c.innerHTML=d.diets.length?d.diets.map(x=>`<div class="card"><h3>${esc(x.title)} <span class="muted">${esc(x.day_type)} · v${x.version}</span></h3>
       <p><b>Meta:</b> ${x.goal_kcal} kcal · P ${x.goal_protein}g · C ${x.goal_carbs}g · G ${x.goal_fat}g<br>
       <b>Atual:</b> ${Math.round(x.totals.kcal)} kcal · P ${Math.round(x.totals.protein)}g · C ${Math.round(x.totals.carbs)}g · G ${Math.round(x.totals.fat)}g · Fibra ${Math.round(x.totals.fiber||0)}g · Sódio ${Math.round(x.totals.sodium||0)}mg</p>
-      ${x.meals.map(m=>`<h4>${esc(m.name)}</h4>${m.options.map(o=>`<p class="muted">${esc(o.name)}</p><ul>${o.items.map(i=>`<li>${esc(i.food_name)} — ${i.grams}g${i.household?` (${esc(i.household)})`:""} · ${Math.round(i.kcal)} kcal</li>`).join("")}</ul>`).join("")}`).join("")}
+      ${x.meals.map((m,mi)=>m.options.map(o=>{const t=optionTotals(o);return `<div class="mealcard">
+        <div class="mealcard-top"><span class="muted">TEAM MEDEIROS</span>${m.meal_time?`<span class="muted">◷ ${esc(m.meal_time)}</span>`:""}</div>
+        <h3>${mealTitle(m,mi)}</h3>${x.meals[mi].options.length>1||o.name?`<p class="muted">${esc(o.name)}</p>`:""}
+        <div class="mealitems">${o.items.map(i=>`<div class="mealitem"><b>${i.grams} g</b><span>${esc(i.food_name)}${i.household?` <span class="muted">(${esc(i.household)})</span>`:""}</span></div>`).join("")||'<p class="muted">Sem alimentos nesta opção.</p>'}</div>
+        <div class="meal-macros">
+          <div class="macro kcal"><b>${Math.round(t.kcal)}</b><span>kcal</span></div>
+          <div class="macro"><b>${Math.round(t.protein)}g</b><span>proteína</span></div>
+          <div class="macro"><b>${Math.round(t.carbs)}g</b><span>carbo</span></div>
+          <div class="macro"><b>${Math.round(t.fat)}g</b><span>gordura</span></div>
+        </div></div>`;}).join("")).join("")}
       ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.cardio?`<p><b>Cardio:</b> ${esc(x.cardio)}</p>`:""}
       ${x.protocol?`<p><b>Protocolo:</b> ${esc(x.protocol)}</p>`:""}${x.peptides?`<p><b>Peptídeos:</b> ${esc(x.peptides)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}</div>`).join("")
       :"<div class='card'>Seu coach ainda não enviou dieta.</div>";
