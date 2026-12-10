@@ -14,7 +14,7 @@ const PHOTO_MAX_BYTES = Math.max(1, Number(process.env.PHOTO_MAX_MB || 5)) * 102
 const AI_PROVIDER = (process.env.AI_PROVIDER || "").trim().toLowerCase();
 const AI_API_KEY = (process.env.AI_API_KEY || "").trim();
 const AI_MODEL_RAW = (process.env.AI_MODEL || "").trim();
-const AI_MODEL = /^[A-Za-z0-9._-]+$/.test(AI_MODEL_RAW) ? AI_MODEL_RAW : "gemini-flash-latest";
+const AI_MODEL = /^[A-Za-z0-9._-]+$/.test(AI_MODEL_RAW) ? AI_MODEL_RAW : "gemini-3.5-flash-lite";
 // Gemini é o provedor ligado: AI_PROVIDER pode ficar vazio se houver chave,
 // mas um provedor diferente não é aceito silenciosamente.
 const AI_CONFIGURED = Boolean(AI_API_KEY && (!AI_PROVIDER || AI_PROVIDER === "gemini"));
@@ -281,18 +281,27 @@ function aiNotConfiguredError(){
 }
 const AI_PROMPT_MAX=14000;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+function aiGenerationConfig(maxOutputTokens,minimal=false){
+  const cap=Math.min(maxOutputTokens,4096);
+  if(minimal) return {maxOutputTokens:cap};
+  const model=AI_MODEL.toLowerCase();
+  // Gemini 3+ (e o alias flash-latest) usa thinkingLevel e rejeita
+  // thinkingBudget (campo da geração 2.5); sem temperature customizada.
+  if(/^gemini-3(\.|-|$)/.test(model)||model.includes("flash-latest"))
+    return {maxOutputTokens:cap,thinkingConfig:{thinkingLevel:"low"}};
+  if(/^gemini-2\.5(\.|-|$)/.test(model))
+    return {temperature:0.4,maxOutputTokens:cap,thinkingConfig:{thinkingBudget:0}};
+  return {temperature:0.4,maxOutputTokens:cap};
+}
 async function geminiGenerate(parts,maxOutputTokens=4096){
   if(!AI_CONFIGURED){ const e=aiNotConfiguredError(); throw Object.assign(new Error(e.error),{status:e.status}); }
-  let useThinking=true,retriedTransient=false,retriedThinking=false;
+  let minimalConfig=false,retriedTransient=false,retriedCompat=false;
   for(;;){
     const ctrl=new AbortController();
     const timer=setTimeout(()=>ctrl.abort(),28000);
     let resp;
     try{
-      const generationConfig={temperature:0.4,maxOutputTokens:Math.min(maxOutputTokens,4096)};
-      // Reduz o "thinking" (latência/custo); modelo que não aceita o campo
-      // retorna 400 citando thinking e repetimos uma vez sem ele.
-      if(useThinking) generationConfig.thinkingConfig={thinkingBudget:0};
+      const generationConfig=aiGenerationConfig(maxOutputTokens,minimalConfig);
       resp=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(AI_MODEL)}:generateContent`,{
         method:"POST",
         headers:{"Content-Type":"application/json","x-goog-api-key":AI_API_KEY},
@@ -310,18 +319,23 @@ async function geminiGenerate(parts,maxOutputTokens=4096){
       if(!text) throw Object.assign(new Error("A IA não retornou texto desta vez. Tente de novo, talvez com instruções mais curtas."),{status:502});
       return text;
     }
-    const providerMsg=String(data?.error?.message||"");
-    if(resp.status===400&&useThinking&&!retriedThinking&&/thinking/i.test(providerMsg)){
-      useThinking=false; retriedThinking=true; continue;
+    // Compatibilidade: qualquer 400 pode ser campo de configuração que o
+    // modelo não aceita (ex.: thinkingBudget no Gemini 3+). Repete uma vez
+    // com generationConfig mínimo antes de desistir. 401/403/429 não repetem.
+    if(resp.status===400&&!retriedCompat){
+      retriedCompat=true; minimalConfig=true; continue;
     }
     if(resp.status>=500&&!retriedTransient){ retriedTransient=true; await sleep(700); continue; }
-    const msg=resp.status===429
-      ? "A cota da IA foi atingida por agora. Aguarde um pouco ou confira o plano/faturamento no Google AI Studio."
-      : (resp.status===400||resp.status===401||resp.status===403)
-        ? "A IA recusou o pedido: confira se a AI_API_KEY do Railway está correta e ativa no Google AI Studio."
-        : resp.status===404
-          ? "Modelo de IA não encontrado: confira o AI_MODEL nas variáveis do Railway (padrão: gemini-flash-latest)."
-          : "A IA está indisponível no momento. Tente de novo em instantes.";
+    const code=resp.status;
+    const msg=code===429
+      ? `A cota da IA foi atingida por agora (erro ${code} do provedor). Aguarde um pouco ou confira o plano/faturamento no Google AI Studio.`
+      : (code===401||code===403)
+        ? `A IA recusou o acesso (erro ${code} do provedor): a chave ou o projeto pode estar sem acesso, ou o free tier indisponível para esse projeto. Confira a AI_API_KEY, o projeto e o billing no Google AI Studio.`
+        : code===400
+          ? `A IA recusou a configuração do pedido (erro ${code} do provedor): confira o AI_MODEL nas variáveis do Railway (padrão: gemini-3.5-flash-lite).`
+          : code===404
+            ? `Modelo de IA não encontrado (erro ${code} do provedor): confira o AI_MODEL nas variáveis do Railway (padrão: gemini-3.5-flash-lite).`
+            : `A IA está indisponível no momento (erro ${code} do provedor). Tente de novo em instantes.`;
     throw Object.assign(new Error(msg),{status:502});
   }
 }

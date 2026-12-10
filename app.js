@@ -623,7 +623,7 @@ async function aiView(c){
   const d=await api("/api/ai-archive");
   c.innerHTML=`<div class="card"><h3>IA / Acervo e metodologia</h3>
   <p class="muted">${d.aiConfigured
-    ? `Gemini conectado (${esc(d.aiModel||"gemini-flash-latest")}). A IA gera só um <b>rascunho</b> de treino/dieta a partir do seu acervo, para você revisar e editar — <b>nada é enviado ao aluno automaticamente</b>.`
+    ? `Gemini conectado (${esc(d.aiModel||"gemini-3.5-flash-lite")}). A IA gera só um <b>rascunho</b> de treino/dieta a partir do seu acervo, para você revisar e editar — <b>nada é enviado ao aluno automaticamente</b>.`
     : "IA ainda não conectada: crie uma chave no Google AI Studio e configure AI_PROVIDER=gemini e AI_API_KEY nas variáveis do Railway (nunca no chat nem no GitHub). Sem isso, nenhum dado sai do app."}</p></div>
   <div class="card"><h3>Gerar rascunho com IA</h3>
   <p class="muted">Rascunho no seu estilo, usando o acervo abaixo e só exercícios/alimentos dos bancos do app. Revise antes de montar para o aluno.</p>
