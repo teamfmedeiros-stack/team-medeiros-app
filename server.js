@@ -63,6 +63,15 @@ addColumn("students","has_diet","INTEGER DEFAULT 1");
 addColumn("payments","origin","TEXT DEFAULT ''");
 addColumn("workouts","weekdays","TEXT DEFAULT '[]'");
 addColumn("diet_meals","meal_time","TEXT DEFAULT ''");
+// Rascunho da IA: published=0 fica invisível para o aluno até o coach
+// aprovar; ai_draft=1 marca a origem. Banco antigo: registros existentes
+// ganham published=1 (já estavam valendo) e ai_draft=0.
+addColumn("workouts","published","INTEGER DEFAULT 1");
+addColumn("workouts","ai_draft","INTEGER DEFAULT 0");
+addColumn("diets","published","INTEGER DEFAULT 1");
+addColumn("diets","ai_draft","INTEGER DEFAULT 0");
+db.exec("UPDATE workouts SET published=1 WHERE published IS NULL");
+db.exec("UPDATE diets SET published=1 WHERE published IS NULL");
 // Vencimento: converte o antigo dia (due_day) para data completa no mês/ano
 // atuais, limitado ao último dia do mês, sem apagar o valor antigo.
 {
@@ -281,27 +290,31 @@ function aiNotConfiguredError(){
 }
 const AI_PROMPT_MAX=14000;
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-function aiGenerationConfig(maxOutputTokens,minimal=false){
-  const cap=Math.min(maxOutputTokens,4096);
-  if(minimal) return {maxOutputTokens:cap};
+function aiGenerationConfig(maxOutputTokens,stage=0,schema=null){
+  const cap=Math.min(maxOutputTokens,8192);
+  // stage 0: completo (schema JSON quando pedido); stage 1: sem schema, só
+  // JSON; stage 2: mínimo (compatibilidade). Ver geminiGenerate.
+  const jsonPart=schema&&stage===0?{responseMimeType:"application/json",responseSchema:schema}
+    :schema&&stage===1?{responseMimeType:"application/json"}:{};
+  if(stage>=2) return {maxOutputTokens:cap};
   const model=AI_MODEL.toLowerCase();
   // Gemini 3+ (e o alias flash-latest) usa thinkingLevel e rejeita
   // thinkingBudget (campo da geração 2.5); sem temperature customizada.
   if(/^gemini-3(\.|-|$)/.test(model)||model.includes("flash-latest"))
-    return {maxOutputTokens:cap,thinkingConfig:{thinkingLevel:"low"}};
+    return {maxOutputTokens:cap,thinkingConfig:{thinkingLevel:"low"},...jsonPart};
   if(/^gemini-2\.5(\.|-|$)/.test(model))
-    return {temperature:0.4,maxOutputTokens:cap,thinkingConfig:{thinkingBudget:0}};
-  return {temperature:0.4,maxOutputTokens:cap};
+    return {temperature:0.4,maxOutputTokens:cap,thinkingConfig:{thinkingBudget:0},...jsonPart};
+  return {temperature:0.4,maxOutputTokens:cap,...jsonPart};
 }
-async function geminiGenerate(parts,maxOutputTokens=4096){
+async function geminiGenerate(parts,maxOutputTokens=4096,opts={}){
   if(!AI_CONFIGURED){ const e=aiNotConfiguredError(); throw Object.assign(new Error(e.error),{status:e.status}); }
-  let minimalConfig=false,retriedTransient=false,retriedCompat=false;
+  let stage=0,retriedTransient=false;
   for(;;){
     const ctrl=new AbortController();
     const timer=setTimeout(()=>ctrl.abort(),28000);
     let resp;
     try{
-      const generationConfig=aiGenerationConfig(maxOutputTokens,minimalConfig);
+      const generationConfig=aiGenerationConfig(maxOutputTokens,stage,opts.schema||null);
       resp=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(AI_MODEL)}:generateContent`,{
         method:"POST",
         headers:{"Content-Type":"application/json","x-goog-api-key":AI_API_KEY},
@@ -320,10 +333,11 @@ async function geminiGenerate(parts,maxOutputTokens=4096){
       return text;
     }
     // Compatibilidade: qualquer 400 pode ser campo de configuração que o
-    // modelo não aceita (ex.: thinkingBudget no Gemini 3+). Repete uma vez
-    // com generationConfig mínimo antes de desistir. 401/403/429 não repetem.
-    if(resp.status===400&&!retriedCompat){
-      retriedCompat=true; minimalConfig=true; continue;
+    // modelo não aceita (ex.: thinkingBudget no Gemini 3+, ou responseSchema).
+    // Desce um estágio por vez (schema → só JSON → mínimo) antes de desistir.
+    // 401/403/429 não repetem.
+    if(resp.status===400&&stage<2){
+      stage++; continue;
     }
     if(resp.status>=500&&!retriedTransient){ retriedTransient=true; await sleep(700); continue; }
     const code=resp.status;
@@ -403,17 +417,17 @@ function aiDraftPrompt(kind,student,instructions){
     ? `Aluno selecionado: ${student.name}. Serviço: ${student.has_diet===0?"Só treino (sem dieta)":"Treino + Dieta"}. Plano: ${student.plan||"não informado"}.`
     : "Nenhum aluno selecionado (rascunho genérico no estilo do coach).";
   const format=kind==="dieta"
-    ? `Formato da dieta (igual ao app): título; refeições numeradas "Refeição 1", "Refeição 2", ... com alimentos em gramas (g) ou ml, substituições com "ou" quando fizer sentido no estilo do acervo; ao final, "Suplementação essencial" e "Observações finais". Não invente calorias/macros: se citar, calcule só a partir dos kcal por 100 g da lista de alimentos. Não invente suplemento que não esteja no acervo.`
-    : `Formato do treino (igual ao app): divisão da semana (dias SEG a DOM) e, para cada treino/grupamento, os exercícios numerados com as fases Aquecimento, Preparo e Trabalho — cada fase com séries x repetições e descanso — mais Método e Observações por exercício quando o estilo do acervo pedir. Não invente carga em kg: deixe a carga para o coach/aluno anotarem.`;
+    ? `Formato da resposta: SOMENTE um objeto JSON válido (sem markdown, sem texto fora do JSON) com a chave "dieta": {"titulo": "...", "tipo_dia": "...", "refeicoes": [{"nome": "Refeição 1", "horario": "07:00" ou "", "itens": [{"alimento": "nome exato da lista", "gramas": 100, "medida_caseira": ""}]}], "suplementacao_essencial": "...", "observacoes_finais": "..."}. Refeições numeradas "Refeição 1", "Refeição 2", ...; alimentos em gramas (número). Não invente suplemento que não esteja no acervo.`
+    : `Formato da resposta: SOMENTE um objeto JSON válido (sem markdown, sem texto fora do JSON) com a chave "treinos": lista de treinos, um por dia/grupamento, cada um {"titulo": "Treino A", "dia_label": "grupamento/divisão", "weekdays": [1,3,5], "observacoes": "...", "exercicios": [{"nome": "nome exato da lista", "grupamento": "...", "metodo": "...", "observacoes": "...", "aquecimento": {"series": 2, "repeticoes": "15", "descanso": "60s"}, "preparo": {"series": 2, "repeticoes": "8", "descanso": "90s"}, "trabalho": {"series": 4, "repeticoes": "8-10", "descanso": "120s"}}]}. weekdays: 1=SEG, 2=TER, 3=QUA, 4=QUI, 5=SEX, 6=SÁB, 7=DOM. Não invente carga em kg: deixe a carga para o coach/aluno anotarem.`;
   const instr=instructions.length>1200?instructions.slice(0,1200)+"\n[instruções truncadas por tamanho]":instructions;
   const head=`Você é o assistente do coach Felipe Medeiros (Team Medeiros) e monta apenas um RASCUNHO de ${kind} no estilo dele, para ele revisar, editar e aprovar. Nada é enviado ao aluno automaticamente.
 
 REGRAS OBRIGATÓRIAS:
-- Siga a metodologia e os exemplos do acervo abaixo; quando o acervo não cobrir algo, não invente: sinalize com "[coach: definir]".
-- Use somente itens da lista permitida abaixo, com o nome exato. Se um item do acervo não estiver na lista, escolha o equivalente mais próximo da lista e sinalize a troca.
+- Siga a metodologia e os exemplos do acervo abaixo; quando o acervo não cobrir algo, não invente: sinalize com "[coach: definir]" no campo de observações.
+- Use somente itens da lista permitida abaixo, com o nome exato. Se um item do acervo não estiver na lista, escolha o equivalente mais próximo da lista e sinalize a troca nas observações.
 - Respeite o serviço do aluno: aluno "Só treino" não recebe dieta.
 - Não faça diagnóstico nem recomendação médica. Não prometa resultado.
-- Responda em português, direto, só com o rascunho (sem explicar seu raciocínio).
+- Responda em português, só com o JSON do rascunho (sem explicar seu raciocínio).
 
 ${format}
 
@@ -429,6 +443,146 @@ ${instr||"(sem instruções adicionais; siga o acervo)"}
   const bank=aiBankList(kind,bankBudget,archive.text+" "+instr);
   const prompt=`${head}\nACERVO E METODOLOGIA DO COACH (${archive.count} texto(s) registrados; abaixo só os relevantes a ${kind}):${archive.text}\n\n${bank}`;
   return {prompt:prompt.slice(0,AI_PROMPT_MAX),archiveCount:archive.count};
+}
+// ----- Rascunho estruturado da IA: schema, validação e texto legível -----
+// O modelo responde JSON; o servidor NUNCA confia cegamente: valida limites,
+// saneia números/dias e casa nomes com os bancos (nome exato quando existe;
+// fora do banco vira texto livre editável, sem vínculo inventado). Se o JSON
+// não vier ou não validar, o fluxo cai para o texto puro de antes.
+const phaseSchema={type:"OBJECT",properties:{
+  series:{type:"INTEGER"},repeticoes:{type:"STRING"},descanso:{type:"STRING"}},
+  required:["series","repeticoes","descanso"]};
+const AI_DRAFT_SCHEMA={
+  treino:{type:"OBJECT",properties:{treinos:{type:"ARRAY",items:{type:"OBJECT",properties:{
+    titulo:{type:"STRING"},dia_label:{type:"STRING"},
+    weekdays:{type:"ARRAY",items:{type:"INTEGER"}},
+    observacoes:{type:"STRING"},
+    exercicios:{type:"ARRAY",items:{type:"OBJECT",properties:{
+      nome:{type:"STRING"},grupamento:{type:"STRING"},metodo:{type:"STRING"},
+      observacoes:{type:"STRING"},aquecimento:phaseSchema,preparo:phaseSchema,trabalho:phaseSchema},
+      required:["nome","aquecimento","preparo","trabalho"]}}},
+    required:["titulo","weekdays","exercicios"]}}},required:["treinos"]},
+  dieta:{type:"OBJECT",properties:{dieta:{type:"OBJECT",properties:{
+    titulo:{type:"STRING"},tipo_dia:{type:"STRING"},
+    refeicoes:{type:"ARRAY",items:{type:"OBJECT",properties:{
+      nome:{type:"STRING"},horario:{type:"STRING"},
+      itens:{type:"ARRAY",items:{type:"OBJECT",properties:{
+        alimento:{type:"STRING"},gramas:{type:"NUMBER"},medida_caseira:{type:"STRING"}},
+        required:["alimento","gramas"]}}},
+      required:["nome","itens"]}},
+    suplementacao_essencial:{type:"STRING"},observacoes_finais:{type:"STRING"}},
+    required:["titulo","refeicoes"]}},required:["dieta"]},
+};
+const clampInt=(v,min,max,dflt)=>{const n=Math.round(Number(v));return Number.isFinite(n)?Math.min(max,Math.max(min,n)):dflt;};
+const cleanStr=(v,max)=>String(v??"").trim().slice(0,max);
+function parseAiJson(text){
+  const raw=String(text||"").trim().replace(/^```(?:json)?\s*/i,"").replace(/\s*```$/,"");
+  try{ return JSON.parse(raw); }catch{}
+  const a=raw.indexOf("{"),b=raw.lastIndexOf("}");
+  if(a>=0&&b>a){ try{ return JSON.parse(raw.slice(a,b+1)); }catch{} }
+  return null;
+}
+function sanitizePhase(v,dflt){
+  const o=v&&typeof v==="object"?v:{};
+  return {series:clampInt(o.series,0,10,dflt.series),
+    repeticoes:cleanStr(o.repeticoes,30)||dflt.repeticoes,
+    descanso:cleanStr(o.descanso,30)||dflt.descanso};
+}
+function sanitizeAiWorkout(obj){
+  const list=Array.isArray(obj?.treinos)?obj.treinos:[];
+  if(!list.length) return null;
+  const bank=new Map(db.prepare("SELECT name,muscle_group,video_url FROM exercise_library").all()
+    .map(r=>[normName(r.name),r]));
+  const treinos=[];
+  for(const t of list.slice(0,7)){
+    if(!t||typeof t!=="object") continue;
+    const exercicios=[];
+    const rawEx=Array.isArray(t.exercicios)?t.exercicios:(Array.isArray(t.exercises)?t.exercises:[]);
+    for(const e of rawEx.slice(0,15)){
+      const nome=cleanStr(e?.nome??e?.exercise_name,120); if(!nome) continue;
+      const match=bank.get(normName(nome));
+      exercicios.push({
+        exercise_name:match?match.name:nome,
+        muscle_group:match?match.muscle_group:cleanStr(e.grupamento??e.muscle_group,60),
+        video_url:match?(match.video_url||""):"",
+        method:cleanStr(e.metodo??e.method,200),notes:cleanStr(e.observacoes??e.notes,500),
+        warmup:sanitizePhase(e.aquecimento??e.warmup,{series:2,repeticoes:"15",descanso:"60s"}),
+        prep:sanitizePhase(e.preparo??e.prep,{series:2,repeticoes:"8",descanso:"90s"}),
+        work:sanitizePhase(e.trabalho??e.work,{series:4,repeticoes:"8-10",descanso:"120s"})});
+    }
+    if(!exercicios.length) continue;
+    treinos.push({title:cleanStr(t.titulo??t.title,120)||`Treino ${String.fromCharCode(65+treinos.length)}`,
+      day_label:cleanStr(t.dia_label,80),notes:cleanStr(t.observacoes??t.notes,1000),
+      weekdays:[...new Set((Array.isArray(t.weekdays)?t.weekdays:[]).map(Number)
+        .filter(n=>Number.isInteger(n)&&n>=1&&n<=7))].sort((a,b)=>a-b),
+      exercises:exercicios});
+  }
+  return treinos.length?{treinos}:null;
+}
+function sanitizeAiDiet(obj){
+  const d=obj?.dieta; if(!d||typeof d!=="object") return null;
+  const bank=new Map(db.prepare("SELECT name,kcal,protein,carbs,fat,fiber,sodium FROM foods").all()
+    .map(r=>[normName(r.name),r]));
+  const meals=[];
+  const rawMeals=Array.isArray(d.refeicoes)?d.refeicoes:(Array.isArray(d.meals)?d.meals:[]);
+  for(const m of rawMeals.slice(0,8)){
+    if(!m||typeof m!=="object") continue;
+    const items=[];
+    const rawItems=Array.isArray(m.itens)?m.itens:(Array.isArray(m.options?.[0]?.items)?m.options[0].items:[]);
+    for(const i of rawItems.slice(0,20)){
+      const nome=cleanStr(i?.alimento??i?.food_name,160); if(!nome) continue;
+      let grams=Number(i.gramas??i.grams); if(!Number.isFinite(grams)||grams<=0) grams=100;
+      grams=Math.min(2000,Math.round(grams*10)/10);
+      const match=bank.get(normName(nome));
+      const k=grams/100, r1=v=>Math.round((Number(v)||0)*k*10)/10;
+      items.push({food_name:match?match.name:nome,grams,
+        household:cleanStr(i.medida_caseira??i.household,80),
+        kcal:match?r1(match.kcal):0,protein:match?r1(match.protein):0,
+        carbs:match?r1(match.carbs):0,fat:match?r1(match.fat):0,
+        fiber:match?r1(match.fiber):0,sodium:match?r1(match.sodium):0});
+    }
+    if(!items.length) continue;
+    meals.push({name:cleanStr(m.nome??m.name,80)||`Refeição ${meals.length+1}`,
+      meal_time:/^\d{2}:\d{2}$/.test(cleanStr(m.horario??m.meal_time,5))?cleanStr(m.horario??m.meal_time,5):"",
+      options:[{name:"Opção 1",items}]});
+  }
+  if(!meals.length) return null;
+  return {dieta:{title:cleanStr(d.titulo??d.title,120)||"Dieta",day_type:cleanStr(d.tipo_dia??d.day_type,80),
+    supplementation:cleanStr(d.suplementacao_essencial??d.supplementation,2000),
+    notes:cleanStr(d.observacoes_finais??d.notes,2000),meals}};
+}
+function sanitizeAiStructured(kind,obj){
+  if(!obj||typeof obj!=="object") return null;
+  try{ return kind==="dieta"?sanitizeAiDiet(obj):sanitizeAiWorkout(obj); }
+  catch{ return null; }
+}
+const WEEKDAY_SHORT=["","SEG","TER","QUA","QUI","SEX","SÁB","DOM"];
+function renderAiDraftText(kind,structured){
+  if(kind==="dieta"){
+    const d=structured.dieta,lines=[d.title+(d.day_type?` — ${d.day_type}`:"")];
+    for(const m of d.meals){
+      lines.push("",`${m.name}${m.meal_time?` (${m.meal_time})`:""}`);
+      for(const i of m.options[0].items)
+        lines.push(`- ${i.grams} g ${i.food_name}${i.household?` (${i.household})`:""}`);
+    }
+    if(d.supplementation) lines.push("","Suplementação essencial:",d.supplementation);
+    if(d.notes) lines.push("","Observações finais:",d.notes);
+    return lines.join("\n");
+  }
+  const lines=[];
+  for(const t of structured.treinos){
+    lines.push(`${t.title}${t.day_label?` — ${t.day_label}`:""}${t.weekdays.length?` (${t.weekdays.map(d=>WEEKDAY_SHORT[d]).join(" · ")})`:""}`);
+    t.exercises.forEach((e,i)=>{
+      const ph=(label,p)=>`${label} ${p.series}x${p.repeticoes} (descanso ${p.descanso})`;
+      lines.push(`${i+1}. ${e.exercise_name}${e.muscle_group?` [${e.muscle_group}]`:""}`,
+        `   ${ph("Aquecimento",e.warmup)} · ${ph("Preparo",e.prep)} · ${ph("Trabalho",e.work)}`);
+      if(e.method) lines.push(`   Método: ${e.method}`);
+      if(e.notes) lines.push(`   Obs.: ${e.notes}`);
+    });
+    if(t.notes) lines.push(`Observações: ${t.notes}`);
+    lines.push("");
+  }
+  return lines.join("\n").trim();
 }
 function checkinSummaryText(x,label){
   if(!x) return "";
@@ -674,8 +828,8 @@ async function api(req,res,url){
     const decoded=[];
     for(const pose of POSES){ const raw=b.photos?.[pose]; if(!raw) continue;
       decoded.push({pose,...decodePhoto(raw)}); }
-    const id=db.prepare(`INSERT INTO checkins(student_id,weight_prev,weight_now,adherence,adherence_reason,free_meal,free_meal_what,hunger,digestive,digestive_meal,sleep_hours,sleep_quality,pump,energy,strength,recovery,notes,ai_consent) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(a.userId,b.weight_prev??null,b.weight_now??null,b.adherence??null,str(b.adherence_reason),b.free_meal?1:0,str(b.free_meal_what),b.hunger??null,b.digestive?1:0,str(b.digestive_meal),b.sleep_hours??null,b.sleep_quality??null,b.pump??null,b.energy??null,b.strength??null,b.recovery??null,str(b.notes),b.ai_consent?1:0).lastInsertRowid;
+    const id=db.prepare(`INSERT INTO checkins(student_id,weight_prev,weight_now,adherence,adherence_reason,free_meal,free_meal_what,hunger,digestive,digestive_meal,sleep_hours,sleep_quality,pump,energy,strength,recovery,notes) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+      .run(a.userId,b.weight_prev??null,b.weight_now??null,b.adherence??null,str(b.adherence_reason),b.free_meal?1:0,str(b.free_meal_what),b.hunger??null,b.digestive?1:0,str(b.digestive_meal),b.sleep_hours??null,b.sleep_quality??null,b.pump??null,b.energy??null,b.strength??null,b.recovery??null,str(b.notes)).lastInsertRowid;
     const written=[];
     try{
       const ins=db.prepare("INSERT INTO checkin_photos(checkin_id,student_id,pose,filename,mime,size) VALUES(?,?,?,?,?,?)");
@@ -698,14 +852,13 @@ async function api(req,res,url){
       "Cache-Control":"private, no-store","Content-Disposition":"inline"});
     return fs.createReadStream(full).pipe(res);
   }
-  // Análise assistida por IA (Gemini): só com chave configurada e
-  // consentimento do aluno neste check-in. Apoio ao coach, nunca diagnóstico.
+  // Análise assistida por IA (Gemini): só coach e com chave configurada.
+  // Apoio ao coach, nunca diagnóstico.
   if((m=p.match(/^\/api\/checkins\/(\d+)\/ai-analysis$/))&&method==="POST"){ if(!needCoach()) return;
     const checkin=db.prepare("SELECT * FROM checkins WHERE id=?").get(Number(m[1]));
     if(!checkin) return send(res,404,{error:"Check-in não encontrado"});
     if(!AI_CONFIGURED){ const e=aiNotConfiguredError();
       return send(res,e.status,{error:e.error.replace("Nenhum dado saiu do app.","Nenhuma foto foi enviada para fora.")}); }
-    if(!checkin.ai_consent) return send(res,403,{error:"Este aluno não autorizou o envio das fotos para um provedor de IA. Peça o consentimento dele no próximo check-in."});
     const prev=db.prepare("SELECT * FROM checkins WHERE student_id=? AND id<? ORDER BY id DESC LIMIT 1").get(checkin.student_id,checkin.id);
     const poseLabel={front:"frente",side:"lado",back:"costas"};
     const parts=[{text:`Você apoia o coach Felipe Medeiros na leitura de um check-in de consultoria online. Resuma as respostas, aponte mudanças visíveis nas fotos anexadas (frente/lado/costas, quando houver) em relação ao contexto e liste pontos para o coach revisar. Regras: nunca faça diagnóstico médico nem recomendação de tratamento; não estime percentual de gordura com precisão; seja breve e direto, em português; a revisão e a decisão final são sempre do coach.\n\n${checkinSummaryText(checkin,"Check-in atual")}${prev?`\n${checkinSummaryText(prev,"Check-in anterior (só respostas, sem fotos)")}`:""}`}];
@@ -816,8 +969,10 @@ async function api(req,res,url){
   if((m=p.match(/^\/api\/workouts\/(\d+)$/))&&(method==="PUT"||method==="DELETE")){ if(!needCoach()) return; const id=Number(m[1]);
     if(method==="DELETE"){ db.prepare("DELETE FROM workouts WHERE id=?").run(id); return send(res,200,{ok:true}); }
     const b=await body(req);
-    if(!db.prepare("SELECT id FROM workouts WHERE id=?").get(id)) return send(res,404,{error:"Treino não encontrado"});
-    db.prepare("UPDATE workouts SET title=?,day_label=?,weekdays=?,notes=?,published=? WHERE id=?").run(str(b.title),str(b.day_label),weekdaysValue(b.weekdays),str(b.notes),b.published===false?0:1,id);
+    const existingW=db.prepare("SELECT id,published FROM workouts WHERE id=?").get(id);
+    if(!existingW) return send(res,404,{error:"Treino não encontrado"});
+    const publishedW=b.published===true?1:b.published===false?0:(existingW.published?1:0);
+    db.prepare("UPDATE workouts SET title=?,day_label=?,weekdays=?,notes=?,published=? WHERE id=?").run(str(b.title),str(b.day_label),weekdaysValue(b.weekdays),str(b.notes),publishedW,id);
     saveWorkoutExercises(id,b.exercises); return send(res,200,{ok:true}); }
 
   if(p==="/api/diets"&&method==="POST"){ if(!needCoach()) return; const b=await body(req);
@@ -827,8 +982,11 @@ async function api(req,res,url){
   if((m=p.match(/^\/api\/diets\/(\d+)$/))&&(method==="PUT"||method==="DELETE")){ if(!needCoach()) return; const id=Number(m[1]);
     if(method==="DELETE"){ db.prepare("DELETE FROM diets WHERE id=?").run(id); return send(res,200,{ok:true}); }
     const b=await body(req);
+    const existingD=db.prepare("SELECT id,published FROM diets WHERE id=?").get(id);
+    if(!existingD) return send(res,404,{error:"Dieta não encontrada"});
+    const publishedD=b.published===true?1:b.published===false?0:(existingD.published?1:0);
     db.prepare("UPDATE diets SET title=?,day_type=?,goal_kcal=?,goal_protein=?,goal_carbs=?,goal_fat=?,supplementation=?,cardio=?,protocol=?,peptides=?,notes=?,published=?,version=version+1 WHERE id=?")
-      .run(str(b.title),str(b.day_type),num(b.goal_kcal),num(b.goal_protein),num(b.goal_carbs),num(b.goal_fat),str(b.supplementation),str(b.cardio),str(b.protocol),str(b.peptides),str(b.notes),b.published===false?0:1,id);
+      .run(str(b.title),str(b.day_type),num(b.goal_kcal),num(b.goal_protein),num(b.goal_carbs),num(b.goal_fat),str(b.supplementation),str(b.cardio),str(b.protocol),str(b.peptides),str(b.notes),publishedD,id);
     saveDietMeals(id,b.meals); return send(res,200,{ok:true}); }
 
   if(p==="/api/checkins"&&method==="GET"){ if(!needCoach()) return;
@@ -934,10 +1092,70 @@ async function api(req,res,url){
     if(!AI_CONFIGURED){ const e=aiNotConfiguredError();
       return send(res,e.status,{error:`${e.error} Acervo registrado até agora: ${archiveCount} texto(s).`,archiveCount}); }
     try{
-      const draft=await geminiGenerate([{text:prompt}],4096);
-      return send(res,200,{draft,kind,archiveCount,
-        warning:"Rascunho gerado por IA a partir do seu acervo. Revise e edite antes de montar para o aluno — nada foi enviado automaticamente."});
+      const raw=await geminiGenerate([{text:prompt}],6144,{schema:AI_DRAFT_SCHEMA[kind]});
+      const structured=sanitizeAiStructured(kind,parseAiJson(raw));
+      const draft=structured?renderAiDraftText(kind,structured):raw;
+      return send(res,200,{draft,structured,kind,student_id:student?student.id:null,archiveCount,
+        warning:structured
+          ? "Rascunho gerado por IA a partir do seu acervo. Monte para o aluno, altere o que quiser e só aprove quando estiver do seu jeito — nada aparece para o aluno antes da sua aprovação."
+          : "Rascunho gerado por IA a partir do seu acervo (só texto desta vez). Revise e edite antes de montar para o aluno — nada foi enviado automaticamente."});
     }catch(e){ return send(res,e.status||502,{error:e.message,archiveCount}); }
+  }
+  // Aplicar o rascunho estruturado da IA como treino/dieta MONTADO mas NÃO
+  // publicado (published=0, ai_draft=1): o coach abre no montador, altera o
+  // que quiser e só depois aprova. Nada aparece para o aluno antes disso.
+  // O JSON é revalidado aqui — nunca confiar cegamente na saída do modelo
+  // nem no corpo enviado pelo navegador.
+  if(p==="/api/ai-draft/apply"&&method==="POST"){ if(!needCoach()) return; const b=await body(req,2e6);
+    const kind=b.kind==="dieta"?"dieta":"treino";
+    const student=db.prepare("SELECT id,name,has_diet FROM students WHERE id=?").get(num(b.student_id));
+    if(!student) return send(res,400,{error:"Selecione o aluno para montar o rascunho da IA"});
+    if(kind==="dieta"&&student.has_diet===0)
+      return send(res,400,{error:`${student.name} é aluno Só treino: não monto rascunho de dieta para ele. Se o serviço mudou, ajuste na ficha do aluno.`});
+    const structured=sanitizeAiStructured(kind,b.structured);
+    if(!structured) return send(res,400,{error:"Rascunho sem estrutura válida para montar. Gere de novo ou use o texto como base manual."});
+    const created={workouts:[],diets:[]};
+    db.exec("BEGIN");
+    try{
+      if(kind==="treino"){
+        for(const t of structured.treinos){
+          const id=db.prepare("INSERT INTO workouts(student_id,title,day_label,weekdays,notes,published,ai_draft) VALUES(?,?,?,?,?,0,1)")
+            .run(student.id,t.title,t.day_label,weekdaysValue(t.weekdays),t.notes).lastInsertRowid;
+          saveWorkoutExercises(id,t.exercises.map(e=>({exercise_name:e.exercise_name,muscle_group:e.muscle_group,
+            video_url:e.video_url,method:e.method,notes:e.notes,
+            warmup_sets:e.warmup.series,warmup_reps:e.warmup.repeticoes,warmup_rest:e.warmup.descanso,warmup_load:"",
+            prep_sets:e.prep.series,prep_reps:e.prep.repeticoes,prep_rest:e.prep.descanso,prep_load:"",
+            work_sets:e.work.series,work_reps:e.work.repeticoes,work_rest:e.work.descanso,work_load:""})));
+          created.workouts.push(id);
+        }
+      }else{
+        const d=structured.dieta;
+        const id=db.prepare("INSERT INTO diets(student_id,title,day_type,supplementation,notes,published,ai_draft) VALUES(?,?,?,?,?,0,1)")
+          .run(student.id,d.title,d.day_type,d.supplementation,d.notes).lastInsertRowid;
+        saveDietMeals(id,d.meals);
+        created.diets.push(id);
+      }
+      db.exec("COMMIT");
+    }catch(e){ db.exec("ROLLBACK"); throw e; }
+    return send(res,201,{ok:true,kind,student_id:student.id,
+      workouts:created.workouts.map(id=>workoutFull(db.prepare("SELECT * FROM workouts WHERE id=?").get(id))),
+      diets:created.diets.map(id=>dietFull(db.prepare("SELECT * FROM diets WHERE id=?").get(id)))});
+  }
+  // Aprovar e publicar um rascunho (só coach). A partir daqui o aluno vê.
+  if((m=p.match(/^\/api\/(workouts|diets)\/(\d+)\/publish$/))&&method==="POST"){ if(!needCoach()) return;
+    const table=m[1],id=Number(m[2]);
+    const info=db.prepare(`UPDATE ${table} SET published=1 WHERE id=?`).run(id);
+    if(!info.changes) return send(res,404,{error:table==="workouts"?"Treino não encontrado":"Dieta não encontrada"});
+    return send(res,200,{ok:true,id,published:1});
+  }
+  // Aprovar todos os rascunhos pendentes de um aluno (opcional: kind).
+  if((m=p.match(/^\/api\/students\/(\d+)\/publish-drafts$/))&&method==="POST"){ if(!needCoach()) return;
+    const sid=Number(m[1]); const b=await body(req);
+    if(!db.prepare("SELECT id FROM students WHERE id=?").get(sid)) return send(res,404,{error:"Aluno não encontrado"});
+    let workouts=0,diets=0;
+    if(b.kind!=="dieta") workouts=db.prepare("UPDATE workouts SET published=1 WHERE student_id=? AND published=0").run(sid).changes;
+    if(b.kind!=="treino") diets=db.prepare("UPDATE diets SET published=1 WHERE student_id=? AND published=0").run(sid).changes;
+    return send(res,200,{ok:true,workouts,diets});
   }
   if(p==="/api/settings"&&method==="GET"){ if(!needCoach()) return;
     const o={}; for(const r of db.prepare("SELECT * FROM settings").all()) o[r.key]=r.value; return send(res,200,{settings:o}); }

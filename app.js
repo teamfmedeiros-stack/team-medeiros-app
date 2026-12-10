@@ -59,20 +59,45 @@ function workoutDayChipsHtml(w){
   const days=parseWeekdays(w.weekdays);
   return `<div class="row day-chips" aria-label="Dias de ${esc(w.title)}">${WEEKDAYS.map(([d,l])=>`<button type="button" class="chip mini${days.includes(d)?" selected":""}" data-workout-day="${w.id}" data-day="${d}" aria-pressed="${days.includes(d)}">${l}</button>`).join("")}<span class="save-status" data-days-status="${w.id}"></span></div>`;
 }
+const isDraft=x=>x&&Number(x.published)===0;
+const draftBadge=x=>isDraft(x)?` <span class="badge draft-badge">Rascunho IA — aguardando sua aprovação</span>`:"";
+function draftActionsHtml(kind,x){
+  if(!isDraft(x)) return "";
+  return `<div class="row draft-actions">
+    <button type="button" class="small" data-publish-${kind}="${x.id}">Aprovar e publicar para o aluno</button>
+    <button type="button" class="small danger" data-delete-${kind}-draft="${x.id}">Excluir rascunho</button></div>
+  <p class="muted">Este rascunho ainda <b>não aparece para o aluno</b>. Edite o que quiser e aprove quando estiver do seu jeito.</p>`;
+}
+// Aprovar/excluir rascunho onde quer que o resumo apareça (ficha, montador,
+// tela de salvo). onDone recarrega a tela atual.
+function bindDraftActions(root,onDone){
+  const bind=(attr,fn)=>root.querySelectorAll(`[${attr}]`).forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{await fn(b.dataset[attr.replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]);if(onDone)await onDone();}
+    catch(err){toast(err.message);b.disabled=false;}});
+  bind("data-publish-workout",async id=>{await api(`/api/workouts/${id}/publish`,{method:"POST",body:{}});toast("Treino aprovado e publicado para o aluno");});
+  bind("data-publish-diet",async id=>{await api(`/api/diets/${id}/publish`,{method:"POST",body:{}});toast("Dieta aprovada e publicada para o aluno");});
+  bind("data-delete-workout-draft",async id=>{if(!confirm("Excluir este rascunho de treino?"))throw new Error("Exclusão cancelada");
+    await api(`/api/workouts/${id}`,{method:"DELETE"});toast("Rascunho excluído");});
+  bind("data-delete-diet-draft",async id=>{if(!confirm("Excluir este rascunho de dieta?"))throw new Error("Exclusão cancelada");
+    await api(`/api/diets/${id}`,{method:"DELETE"});toast("Rascunho excluído");});
+}
 function workoutSummaryHtml(w,currentId){
   const groups=workoutGroups(w);
-  return `<div class="phase workout-summary" data-workout-summary="${w.id}">
-    <div class="flow-head"><div><b>${esc(w.title)}</b>${w.day_label?` <span class="muted">${esc(w.day_label)}</span>`:""}
+  return `<div class="phase workout-summary${isDraft(w)?" is-draft":""}" data-workout-summary="${w.id}">
+    <div class="flow-head"><div><b>${esc(w.title)}</b>${w.day_label?` <span class="muted">${esc(w.day_label)}</span>`:""}${draftBadge(w)}
     <div class="muted">${groups.length?esc(groups.join(" · "))+" · ":""}${w.exercises?.length||0} exercício(s) · Dias: <span data-days-text="${w.id}">${weekdayText(w)}</span></div></div>
     <button type="button" class="small" data-edit-workout="${w.id}" ${Number(currentId)===Number(w.id)?"disabled":""}>${Number(currentId)===Number(w.id)?"Editando agora":"Editar"}</button></div>
     <p class="muted flow-label">Dias deste treino — toque para salvar:</p>${workoutDayChipsHtml(w)}
+    ${draftActionsHtml("workout",w)}
   </div>`;
 }
 function dietSummaryHtml(x,currentId){
-  return `<div class="phase diet-summary"><div class="flow-head"><div><b>${esc(x.title)}</b>${x.day_type?` <span class="muted">${esc(x.day_type)}</span>`:""} <span class="badge">v${x.version}</span>
+  return `<div class="phase diet-summary${isDraft(x)?" is-draft":""}"><div class="flow-head"><div><b>${esc(x.title)}</b>${x.day_type?` <span class="muted">${esc(x.day_type)}</span>`:""} <span class="badge">v${x.version}</span>${draftBadge(x)}
   <div class="muted">${Math.round(x.totals?.kcal||0)} kcal · P ${Math.round(x.totals?.protein||0)}g · C ${Math.round(x.totals?.carbs||0)}g · G ${Math.round(x.totals?.fat||0)}g</div></div>
   <button type="button" class="small" data-edit-diet="${x.id}" ${Number(currentId)===Number(x.id)?"disabled":""}>${Number(currentId)===Number(x.id)?"Editando agora":"Editar"}</button></div>
-  ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}</div>`;
+  ${x.supplementation?`<p><b>Suplementação essencial:</b> ${esc(x.supplementation)}</p>`:""}${x.notes?`<p><b>Observações:</b> ${esc(x.notes)}</p>`:""}
+  ${draftActionsHtml("diet",x)}</div>`;
 }
 // Chips de dias na ficha/montador: salvam na hora só os dias daquele treino,
 // sem abrir a edição completa e sem tocar nos logs do aluno.
@@ -196,7 +221,7 @@ function aiAreaHtml(x,configured){
   <p class="muted">${configured
     ? "Apoio ao coach: resumir as respostas e apontar mudanças visíveis entre as fotos e pontos para revisão. Nunca é diagnóstico; a revisão e a decisão final são do coach."
     : "Ainda não conectada. Para ativar, configure AI_PROVIDER=gemini e AI_API_KEY nas variáveis do Railway. Sem isso, nenhuma foto sai do app."}
-  ${x.ai_consent?"":"<br>Este aluno não autorizou o envio das fotos para um provedor de IA."}</p>
+  </p>
   <button type="button" class="small ghost" data-ai="${x.id}">Análise assistida</button>
   <p class="muted" data-ai-result="${x.id}"></p></div>`;
 }
@@ -242,12 +267,14 @@ async function studentDetail(c,id){
   <div class="flow-section"><div class="flow-head"><h4>Treinos</h4>
   <button type="button" data-new-workout>+ Continuar montagem / Novo treino</button></div>
   <p class="muted">Divisão atual da semana. Monte o próximo grupamento sem apagar o que já existe e ajuste os dias de cada treino nos botões SEG–DOM.</p>
-  <div id="student-weekbar">${weekBarHtml(d.workouts,null,false)}</div>
+  <div id="student-weekbar">${weekBarHtml(d.workouts.filter(w=>!isDraft(w)),null,false)}</div>
+  ${d.workouts.filter(isDraft).length>1?`<div class="row"><button type="button" class="small" data-publish-all="treino">Aprovar e publicar todos os treinos em rascunho (${d.workouts.filter(isDraft).length})</button></div>`:""}
   ${d.workouts.length?d.workouts.map(w=>`${workoutSummaryHtml(w)}
   <details><summary>Ver exercícios de ${esc(w.title)}</summary><ul>${w.exercises.map(e=>`<li>${esc(e.exercise_name)} <span class="badge">${esc(e.muscle_group)}</span>${e.method?` · <b>Método:</b> ${esc(e.method)}`:""}${e.notes?` · <b>Obs.:</b> ${esc(e.notes)}`:""}${e.video_url?` · <a class="btnlink" href="${esc(e.video_url)}" target="_blank" rel="noopener">Ver vídeo da execução</a>`:""}</li>`).join("")}</ul></details>`).join(""):"<p class='muted'>Nenhum treino montado ainda.</p>"}</div>
   <div class="flow-section"><div class="flow-head"><h4>Dieta</h4>
   <button type="button" data-new-diet>+ Continuar montagem / Nova dieta</button></div>
   ${s.has_diet===0?'<p class="muted">Aluno <b>Só treino</b>: você pode preparar/editar aqui na ficha, mas a dieta não aparece na área do aluno enquanto o serviço estiver assim.</p>':""}
+  ${d.diets.filter(isDraft).length>1?`<div class="row"><button type="button" class="small" data-publish-all="dieta">Aprovar e publicar todas as dietas em rascunho (${d.diets.filter(isDraft).length})</button></div>`:""}
   ${d.diets.length?d.diets.map(x=>dietSummaryHtml(x)).join(""):"<p class='muted'>Nenhuma dieta montada ainda.</p>"}</div>
   ${metricsHtml(d.metrics)}
   <h4>Volume load evolutivo</h4>${volumeChart(d.volumeSeries)}${volumeByGroupHtml(d.volumeByGroup)}
@@ -261,7 +288,13 @@ async function studentDetail(c,id){
     const w=d.workouts.find(x=>x.id==b.dataset.editWorkout); coachView("workouts",w);});
   c.querySelectorAll("[data-edit-diet]").forEach(b=>b.onclick=()=>{
     const x=d.diets.find(v=>v.id==b.dataset.editDiet); coachView("diets",x);});
-  bindWorkoutDayChips(c,d.workouts,()=>{const bar=c.querySelector("#student-weekbar");if(bar)bar.innerHTML=weekBarHtml(d.workouts,null,false);});
+  bindWorkoutDayChips(c,d.workouts,()=>{const bar=c.querySelector("#student-weekbar");if(bar)bar.innerHTML=weekBarHtml(d.workouts.filter(w=>!isDraft(w)),null,false);});
+  bindDraftActions(c,()=>studentDetail(c,id));
+  c.querySelectorAll("[data-publish-all]").forEach(b=>b.onclick=async()=>{
+    b.disabled=true;
+    try{const r=await api(`/api/students/${id}/publish-drafts`,{method:"POST",body:{kind:b.dataset.publishAll}});
+      toast(`${(r.workouts||0)+(r.diets||0)} rascunho(s) aprovado(s) e publicado(s)`);studentDetail(c,id);}
+    catch(err){toast(err.message);b.disabled=false;}});
   c.scrollIntoView({behavior:"smooth"});
 }
 function metricsHtml(m){
@@ -390,13 +423,14 @@ async function builderView(c,kind,edit){
     c.innerHTML=`<div class="card"><h3 id="builder-title"></h3><form id="wf">
     <label>Aluno</label><select name="student_id" ${editW?"disabled":""}>${STUDENTS.map(st=>`<option value="${st.id}" ${Number(st.id)===Number(initialSid)?"selected":""}>${esc(st.name)}</option>`).join("")}</select>
     <div id="existing-workouts" class="existing-panel"></div>
+    ${editW&&isDraft(editW)?`<p class="draft-banner"><b>Rascunho IA — aguardando sua aprovação.</b> Altere exercícios, séries, reps, descanso, método, observações e dias. Salvar aqui <b>não publica</b>: nada aparece para o aluno até você tocar em "Aprovar e publicar".</p>`:""}
     <div class="grid2"><div><label>Título</label><input name="title" value="${esc(editW?.title||"Treino A")}" required></div>
     <div><label>Dia / divisão</label><input name="day_label" value="${esc(editW?.day_label||"")}" placeholder="Ex.: inferiores"></div></div>
     <label>Dias da semana deste treino</label>
     <div class="row" id="weekday-chips">${WEEKDAYS.map(([d,l])=>`<button type="button" class="chip${parseWeekdays(editW?.weekdays).includes(d)?" selected":""}" data-chip="${d}">${l}</button>`).join("")}</div>
     <div id="week-preview"></div>
     <label>Observações</label><textarea name="notes">${esc(editW?.notes||"")}</textarea><div id="exrows"></div>
-    <div class="row"><button type="button" class="ghost" id="addex">+ Exercício</button><button>${editW?"Salvar ajustes do treino":"Salvar novo treino e enviar ao aluno"}</button></div></form></div>`;
+    <div class="row"><button type="button" class="ghost" id="addex">+ Exercício</button><button>${editW?(isDraft(editW)?"Salvar ajustes (sem publicar)":"Salvar ajustes do treino"):"Salvar novo treino e enviar ao aluno"}</button></div></form></div>`;
     const row=(data={})=>{const d=document.createElement("div");d.className="card exrow";if(data.id)d.dataset.exid=data.id;
       d.innerHTML=`<label>Exercício (toque para escolher no banco)</label><input class="exname" autocomplete="off" placeholder="Toque para ver os exercícios do banco" value="${esc(data.exercise_name||"")}" required>
       <div class="grid2"><div><label>Grupamento</label><input class="exgroup" value="${esc(data.muscle_group||"")}"></div><div><label>Vídeo (link YouTube)</label><input class="exvideo" value="${esc(data.video_url||"")}" placeholder="https://youtube.com/..."></div></div>
@@ -434,6 +468,7 @@ async function builderView(c,kind,edit){
       panel.querySelector("[data-new-workout-here]").onclick=()=>coachView("workouts",{newStudentId:sid});
       panel.querySelectorAll("[data-edit-workout]").forEach(b=>b.onclick=()=>{
         const w=allWorkouts.find(x=>x.id==b.dataset.editWorkout); if(w)coachView("workouts",w);});
+      bindDraftActions(panel,loadExisting);
       bindWorkoutDayChips(panel,allWorkouts,w=>{
         if(editW&&Number(w.id)===Number(editW.id)){
           editW.weekdays=w.weekdays;
@@ -466,9 +501,12 @@ async function builderView(c,kind,edit){
         if(editW){await api(`/api/workouts/${editW.id}`,{method:"PUT",body:b});}
         else{const r=await api("/api/workouts",{method:"POST",body:b});savedId=r.id;}
       }catch(err){toast(err.message);return;}
-      toast(editW?"Treino ajustado":"Treino salvo e enviado");
       let workouts=[]; try{workouts=(await api(`/api/workouts?student_id=${sid}`)).workouts||[];}catch{}
-      c.innerHTML=`<div class="card"><h3>Treino salvo para ${esc(studentName(sid))}</h3>
+      const savedW=workouts.find(x=>Number(x.id)===Number(savedId));
+      const savedDraft=isDraft(savedW);
+      toast(savedDraft?"Rascunho salvo — ainda não publicado":editW?"Treino ajustado":"Treino salvo e enviado");
+      c.innerHTML=`<div class="card"><h3>${savedDraft?"Rascunho salvo (aguardando sua aprovação)":"Treino salvo"} para ${esc(studentName(sid))}</h3>
+      ${savedDraft?'<p class="muted">O aluno ainda não vê este treino. Aprove abaixo quando estiver do seu jeito, ou volte a editar.</p>':""}
       <p class="muted">Divisão atual da semana:</p><div id="saved-weekbar">${weekBarHtml(workouts,null,false)}</div>
       ${workouts.map(w=>workoutSummaryHtml(w)).join("")}
       <div class="row"><button type="button" id="another-workout">+ Montar outro treino</button>
@@ -480,6 +518,7 @@ async function builderView(c,kind,edit){
       c.querySelector("#back-student").onclick=()=>backToStudent(sid);
       c.querySelectorAll("[data-edit-workout]").forEach(btn=>btn.onclick=()=>{
         const w=workouts.find(x=>x.id==btn.dataset.editWorkout); if(w)coachView("workouts",w);});
+      bindDraftActions(c,()=>backToStudent(sid));
       bindWorkoutDayChips(c,workouts,()=>{const bar=c.querySelector("#saved-weekbar");if(bar)bar.innerHTML=weekBarHtml(workouts,null,false);});
     };
   } else {
@@ -489,6 +528,7 @@ async function builderView(c,kind,edit){
     <p class="muted">Etapas: 1 Aluno e meta · 2 Refeições · 3 Suplementação · 4 Cardio · 5 Protocolo · 6 Peptídeos</p>
     <label>Aluno</label><select name="student_id" ${editD?"disabled":""}>${STUDENTS.map(st=>`<option value="${st.id}" ${Number(st.id)===Number(initialSid)?"selected":""}>${esc(st.name)}</option>`).join("")}</select>
     <div id="existing-diets" class="existing-panel"></div>
+    ${editD&&isDraft(editD)?`<p class="draft-banner"><b>Rascunho IA — aguardando sua aprovação.</b> Altere refeições, alimentos, gramas, suplementação e observações. Salvar aqui <b>não publica</b>: nada aparece para o aluno até você tocar em "Aprovar e publicar".</p>`:""}
     <div class="grid2"><div><label>Título</label><input name="title" value="${esc(editD?.title||"Dieta")}" required></div>
     <div><label>Divisão / tipo de dia</label><input name="day_type" value="${esc(editD?.day_type||"")}" placeholder="Ex.: inferiores / superiores / descanso"></div></div>
     <div class="grid">${[["goal_kcal","Meta kcal"],["goal_protein","Proteína g"],["goal_carbs","Carboidrato g"],["goal_fat","Gordura g"]].map(([n,l])=>`<div><label>${l}</label><input name="${n}" type="number" step="0.1" value="${editD?.[n]??0}"></div>`).join("")}</div>
@@ -496,7 +536,7 @@ async function builderView(c,kind,edit){
     <label>Suplementação essencial</label><textarea name="supplementation">${esc(editD?.supplementation||"")}</textarea><label>Cardio</label><textarea name="cardio">${esc(editD?.cardio||"")}</textarea>
     <label>Protocolo</label><textarea name="protocol">${esc(editD?.protocol||"")}</textarea><label>Peptídeos</label><textarea name="peptides">${esc(editD?.peptides||"")}</textarea>
     <label>Observações</label><textarea name="notes" placeholder="Observações finais da dieta">${esc(editD?.notes||"")}</textarea>
-    <div class="row"><button type="button" class="ghost" id="addmeal">+ Refeição</button><button>${editD?"Salvar ajustes da dieta":"Salvar nova dieta e enviar ao aluno"}</button></div>
+    <div class="row"><button type="button" class="ghost" id="addmeal">+ Refeição</button><button>${editD?(isDraft(editD)?"Salvar ajustes (sem publicar)":"Salvar ajustes da dieta"):"Salvar nova dieta e enviar ao aluno"}</button></div>
     <p class="muted">Macros atuais (1ª opção de cada refeição): <b id="macros">0 kcal</b></p></form></div>`;
 
     const studentSelect=document.querySelector('#df [name="student_id"]');
@@ -515,6 +555,7 @@ async function builderView(c,kind,edit){
       panel.querySelector("[data-new-diet-here]").onclick=()=>coachView("diets",{newStudentId:sid});
       panel.querySelectorAll("[data-edit-diet]").forEach(b=>b.onclick=()=>{
         const x=allDiets.find(v=>v.id==b.dataset.editDiet); if(x)coachView("diets",x);});
+      bindDraftActions(panel,loadExisting);
     };
     const loadExisting=async()=>{
       renderHeading();
@@ -569,10 +610,13 @@ async function builderView(c,kind,edit){
         if(editD){await api(`/api/diets/${editD.id}`,{method:"PUT",body:b});}
         else{const r=await api("/api/diets",{method:"POST",body:b});savedId=r.id;}
       }catch(err){toast(err.message);return;}
-      toast(editD?"Dieta ajustada":"Dieta salva e enviada");
       let diets=[]; try{diets=(await api(`/api/students/${sid}/full`)).diets||[];}catch{}
+      const savedD=diets.find(x=>Number(x.id)===Number(savedId));
+      const savedDraft=isDraft(savedD);
+      toast(savedDraft?"Rascunho salvo — ainda não publicado":editD?"Dieta ajustada":"Dieta salva e enviada");
       const student=STUDENTS.find(s=>Number(s.id)===Number(sid));
-      c.innerHTML=`<div class="card"><h3>Dieta salva para ${esc(studentName(sid))}</h3>
+      c.innerHTML=`<div class="card"><h3>${savedDraft?"Rascunho salvo (aguardando sua aprovação)":"Dieta salva"} para ${esc(studentName(sid))}</h3>
+      ${savedDraft?'<p class="muted">O aluno ainda não vê esta dieta. Aprove abaixo quando estiver do seu jeito, ou volte a editar.</p>':""}
       ${student?.has_diet===0?'<p class="muted">Aluno <b>Só treino</b>: esta dieta fica na ficha, mas não aparece na área do aluno enquanto o serviço estiver assim.</p>':""}
       ${diets.map(x=>dietSummaryHtml(x)).join("")}
       <div class="row"><button type="button" id="another-diet">+ Montar outra dieta</button>
@@ -584,6 +628,7 @@ async function builderView(c,kind,edit){
       c.querySelector("#back-student").onclick=()=>backToStudent(sid);
       c.querySelectorAll("[data-edit-diet]").forEach(btn=>btn.onclick=()=>{
         const x=diets.find(v=>v.id==btn.dataset.editDiet); if(x)coachView("diets",x);});
+      bindDraftActions(c,()=>backToStudent(sid));
     };
   }
 }
@@ -633,7 +678,12 @@ async function aiView(c){
   <button id="draft-btn">Gerar rascunho com IA</button></form>
   <div id="draft-box" hidden><p class="muted" id="draft-warning"></p>
   <div class="draft-result" id="draft-result"></div>
-  <div class="row"><button type="button" class="small" id="draft-copy">Copiar rascunho</button></div></div>
+  <div class="row"><button type="button" id="draft-apply" hidden>Montar para o aluno (editar antes de aprovar)</button>
+  <button type="button" class="small ghost" id="draft-copy">Copiar rascunho</button></div>
+  <p class="muted" id="draft-apply-note"></p>
+  <div class="row" id="draft-applied-actions" hidden>
+  <button type="button" class="small" id="draft-open-student">Abrir na ficha do aluno</button>
+  <button type="button" class="small ghost" id="draft-edit-first">Editar o rascunho agora</button></div></div>
   <p class="muted" id="draft-error"></p><button type="button" class="small" id="draft-retry" hidden>Tentar novamente</button></div>
   <div class="card"><h3>Importar acervo</h3>
   <p class="muted">Cole o texto grande do seu acervo/metodologia de uma vez (pode ser o modelo preenchido inteiro). Ele é salvo em itens, separados pelos títulos.</p>
@@ -653,12 +703,34 @@ async function aiView(c){
   $("#af").onsubmit=async e=>{e.preventDefault();try{await api("/api/ai-archive",{method:"POST",body:fd(e.target)});toast("Salvo no acervo");aiView(c);}catch(err){toast(err.message);}};
   $("#impf").onsubmit=async e=>{e.preventDefault();try{const r=await api("/api/ai-archive/import",{method:"POST",body:fd(e.target)});toast(`Acervo importado: ${r.imported} item(ns)`);aiView(c);}catch(err){toast(err.message);}};
   c.querySelectorAll("[data-aidel]").forEach(b=>b.onclick=async()=>{await api(`/api/ai-archive/${b.dataset.aidel}`,{method:"DELETE"});aiView(c);});
-  let lastDraft="";
+  let lastDraft="",lastStructured=null,lastKind="treino",lastStudentId=null,lastCreated=null;
   $("#draft-copy").onclick=async()=>{
     try{await navigator.clipboard.writeText(lastDraft);toast("Rascunho copiado");}
     catch{const ta=document.createElement("textarea");ta.value=lastDraft;document.body.appendChild(ta);ta.select();
       try{document.execCommand("copy");toast("Rascunho copiado");}catch{toast("Não consegui copiar; selecione o texto manualmente");}
       ta.remove();}};
+  $("#draft-apply").onclick=async()=>{
+    const btn=$("#draft-apply"),note=$("#draft-apply-note"),actions=$("#draft-applied-actions");
+    if(!lastStructured||!lastStudentId)return;
+    btn.disabled=true;btn.textContent="Montando rascunho...";
+    try{
+      const r=await api("/api/ai-draft/apply",{method:"POST",
+        body:{kind:lastKind,student_id:lastStudentId,structured:lastStructured}});
+      lastCreated=r;
+      const n=(r.workouts?.length||0)+(r.diets?.length||0);
+      note.textContent=`${n} rascunho(s) montado(s) e aguardando sua aprovação. O aluno ainda não vê nada: abra na ficha ou edite agora, altere o que quiser e aprove quando estiver do seu jeito.`;
+      actions.hidden=false;btn.hidden=true;
+      toast("Rascunho montado — aguardando sua aprovação");
+    }catch(err){note.textContent=err.message;btn.disabled=false;}
+    finally{btn.textContent="Montar para o aluno (editar antes de aprovar)";}};
+  $("#draft-open-student").onclick=async()=>{
+    if(!lastStudentId)return;
+    await coachView("students");
+    const detail=$("#detail");if(detail)studentDetail(detail,lastStudentId);};
+  $("#draft-edit-first").onclick=()=>{
+    if(!lastCreated)return;
+    if(lastCreated.workouts?.length)coachView("workouts",lastCreated.workouts[0]);
+    else if(lastCreated.diets?.length)coachView("diets",lastCreated.diets[0]);};
   const draftForm=$("#df2"),retryBtn=$("#draft-retry");
   retryBtn.onclick=()=>draftForm.requestSubmit();
   draftForm.onsubmit=async e=>{e.preventDefault();
@@ -667,8 +739,18 @@ async function aiView(c){
     btn.disabled=true;btn.textContent="Gerando rascunho...";errBox.textContent="";retryBtn.hidden=true;
     const ctrl=new AbortController();const timer=setTimeout(()=>ctrl.abort(),65000);
     try{const r=await api("/api/ai-draft",{method:"POST",body:payload,signal:ctrl.signal});
-      lastDraft=r.draft||"";warn.textContent=r.warning||"Rascunho para revisão do coach.";
-      out.textContent=lastDraft||"Sem rascunho.";box.hidden=false;}
+      lastDraft=r.draft||"";lastStructured=r.structured||null;lastKind=r.kind||payload.kind;
+      lastStudentId=r.student_id||(payload.student_id?Number(payload.student_id):null);lastCreated=null;
+      warn.textContent=r.warning||"Rascunho para revisão do coach.";
+      out.textContent=lastDraft||"Sem rascunho.";box.hidden=false;
+      const applyBtn=$("#draft-apply"),note=$("#draft-apply-note"),actions=$("#draft-applied-actions");
+      actions.hidden=true;applyBtn.disabled=false;
+      if(lastStructured&&lastStudentId){applyBtn.hidden=false;
+        note.textContent="Ao montar, o rascunho abre editável na ficha/montador e continua invisível para o aluno até você aprovar e publicar.";}
+      else{applyBtn.hidden=true;
+        note.textContent=lastStructured
+          ? "Para montar direto no aluno, selecione o aluno acima e gere de novo."
+          : "Desta vez a IA devolveu só texto (sem estrutura para montar automático). Use o texto como base ou gere de novo.";}}
     catch(err){box.hidden=true;
       errBox.textContent=(err?.name==="AbortError"||/load failed|failed to fetch|network/i.test(err?.message||""))
         ? "A geração demorou ou a conexão falhou. Tente de novo."
@@ -847,7 +929,6 @@ async function studentView(section){
           <button type="button" class="small ghost" data-photo-remove="${pose}" hidden>Remover</button>
         </figure>`).join("")}
       </div>
-      <label><input type="checkbox" name="ai_consent" style="width:auto"> Autorizo, de forma opcional, o envio das minhas fotos e respostas para um provedor de IA ajudar o coach na análise. Posso não autorizar e o check-in funciona igual.</label>
       <button>Enviar check-in</button></form></div>`;
       c.querySelectorAll("input[type=range]").forEach(r=>r.dispatchEvent(new Event("input")));
       const chosenPhotos={};
@@ -877,7 +958,7 @@ async function studentView(section){
           btn.hidden=true; };
       });
       $("#cf").onsubmit=async e=>{e.preventDefault();const b=fd(e.target);b.free_meal=e.target.free_meal.checked;b.digestive=e.target.digestive.checked;
-        b.ai_consent=e.target.ai_consent.checked;b.photos=chosenPhotos;
+        b.photos=chosenPhotos;
         try{await api("/api/student/checkins",{method:"POST",body:b});toast("Check-in enviado!");studentView("feedbacks");}
         catch(err){toast(err.message);}};
     }
